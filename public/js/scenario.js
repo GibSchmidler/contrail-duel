@@ -267,7 +267,7 @@ export function sanitize(raw) {
   const pts = (a, n, alt) => (Array.isArray(a) ? a : []).slice(0, n).filter((q) => Array.isArray(q)).map((q) => (alt ? [P(q[0]), P(q[1]), clamp(q[2], 100, 12000, 2000)] : [P(q[0]), P(q[1])]));
   out.units = (Array.isArray(r.units) ? r.units : []).slice(0, MAX_UNITS).filter((u) => u && UNITS[u.key]).map((u) => ({
     key: u.key, side: side01(u.side), x: P(u.x), z: P(u.z), hdg: clamp(u.hdg, -360, 720, 0),
-    name: txt(u.name, 24, ''), emcon: u.emcon === 'ambush' ? 'ambush' : 'on', ...(u.route ? { route: pts(u.route, 12) } : {}),
+    name: txt(u.name, 24, ''), emcon: u.emcon === 'ambush' || u.emcon === 'off' ? u.emcon : 'on', ...(u.route ? { route: pts(u.route, 12) } : {}),
   }));
   const slotOf = (q) => ({
     pilot: q && q.pilot === 'human' ? 'human' : 'ai',

@@ -125,7 +125,7 @@ function unitsTab(s, ui) {
         <td><select data-m="${p}.side" data-num data-rr>${sideOpts(s, u.side)}</select></td>
         <td><input data-m="${p}.name" maxlength="24" value="${esc(u.name)}" placeholder="${esc(D.short)}"></td>
         <td>${num(p + '.hdg', Math.round(u.hdg), 'min="0" max="359" style="width:64px"')}</td>
-        <td>${D.radar ? sel(p + '.emcon', opt('on', 'Always on', u.emcon) + opt('ambush', 'Silent until cued', u.emcon), false) : '<span class="dim">—</span>'}</td>
+        <td>${D.radar ? sel(p + '.emcon', opt('on', 'Always on', u.emcon) + opt('ambush', 'Silent until cued', u.emcon) + opt('off', 'Dark until a trigger', u.emcon), false) : '<span class="dim">—</span>'}</td>
         <td>${D.cat === 'sam' && !D.speed && !D.ship && D.mesh === 'site' ? '<span class="dim">fixed</span>' : `<button class="mini${drawing ? ' on' : ''}" data-mact="routeUnit" data-i="${j}">${drawing ? 'Drawing…' : rn ? `${rn} pts` : 'Draw'}</button>${rn ? ' ' + del('clearRouteU', j) : ''}`}</td>
         <td>${del('delUnit', j)}</td></tr>`;
     });
@@ -137,7 +137,7 @@ function unitsTab(s, ui) {
     <button class="mini${ui.tool === 'unit' ? ' on' : ''}" data-mact="toolUnit" ${s.units.length >= MAX_UNITS ? 'disabled' : ''}>Place on map</button>
     <button class="mini" data-mact="addUnit" ${s.units.length >= MAX_UNITS ? 'disabled' : ''}>+ Add at side start</button>
   </div>
-  <p class="dim small">Pick a type and side, press <b>Place on map</b>, then click the map (each click adds one). Drag units to move them; right-click one to delete it. Vehicles and ships with a route drive along it (vehicles stop at the end, ships loop). SAM radars <i>silent until cued</i> stay dark until an early-warning radar or a trigger wakes them. Ships belong on water; carriers let friendly jets land, rearm and relaunch.</p></section>`;
+  <p class="dim small">Pick a type and side, press <b>Place on map</b>, then click the map (each click adds one). Drag units to move them; right-click one to delete it. Vehicles and ships with a route drive along it (vehicles stop at the end, ships loop). SAM radars <i>silent until cued</i> stay dark until an early-warning radar, a jet close by or a trigger wakes them; <i>dark until a trigger</i> ones (a battery still setting up) wait for a <b>wake up SAM radars</b> trigger, whoever flies past. Ships belong on water; carriers let friendly jets land, rearm and relaunch.</p></section>`;
   return h;
 }
 

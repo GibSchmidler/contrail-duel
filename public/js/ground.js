@@ -238,7 +238,7 @@ export function threatRing(D) {
 }
 
 export class Unit {
-  // spec: { key, x, z, hdg (deg), side, name, country, emcon ('on' | 'ambush'), route: [[x, z], ...] }
+  // spec: { key, x, z, hdg (deg), side, name, country, emcon ('on' | 'ambush' | 'off' = dark until a trigger), route: [[x, z], ...] }
   constructor(spec, id) {
     const D = UNITS[spec.key] || UNITS.truck;
     this.D = D; this.key = D.key; this.id = id; this.unit = true;
@@ -260,7 +260,7 @@ export class Unit {
     this.T = { rwr: D.rwr || 'SAM', stations: [[0, D.h + 1, 0, 'body']], gunPos: [0, Math.min(D.h, 6) + 1.5, 0], size: 1, rcs: 50, irSig: 3 };
     this.gunT = D.gun ? UNIT_GUNS[D.gun] : null;
     this.quatless = true;
-    this.emcon = spec.emcon === 'ambush' ? 'ambush' : 'on';
+    this.emcon = spec.emcon === 'ambush' || spec.emcon === 'off' ? spec.emcon : 'on';
     this.route = Array.isArray(spec.route) && spec.route.length ? spec.route : null; this.routeI = 0;
     // vehicles given a route drive it at road speed (ships always can)
     this.speed0 = D.speed || (this.route && !D.ship && !D.hard && !D.big && D.cat !== 'ship' ? 11 : 0);
@@ -276,7 +276,7 @@ export class Unit {
     if (!D.ship) this.base = this.pos.y;
     this.hp = this.maxHp; this.alive = true;
     this.ammo = D.ammo || 0; this.cd = 2 + Math.random() * 3; this.reloadT = 0;
-    this.tgt = null; this.lockTgt = null; this.acqT = 0; this.offT = 0; this.awake = this.emcon !== 'ambush';
+    this.tgt = null; this.lockTgt = null; this.acqT = 0; this.offT = 0; this.awake = this.emcon === 'on';
     this.radar.contact = this.radar.stt = false;
     this.flying = []; this.firing = false; this.gunAcc = 0; this.burstT = 0; this.gunSpin = 1;
     this.armSeen = new Set(); this.scanT = 0; this.aimYaw = this.hdgR; this.deadT = 0;
@@ -331,6 +331,8 @@ export class Unit {
       }
     }
     if (!this.awake) {
+      // dormant ('off', e.g. still setting up): only a mission trigger brings it up
+      if (this.emcon === 'off') return;
       // ambush: radar stays dark until an EWR or the crew's eyes report someone close
       if (ctx.wake || ctx.enemies.some((p) => p.alive && p.pos.distanceTo(this.pos) < Math.min(9000, (D.radar ? D.radar.range : 8000) * 0.45) && lineOfSight(this.sensorPos(), p.pos, 5))) { this.awake = true; this.cd = Math.max(this.cd, 1.5); }
       if (!this.awake) return;
