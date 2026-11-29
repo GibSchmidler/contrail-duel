@@ -33,6 +33,10 @@ Both players must open the page **from the same server**:
 
 Then use **Quick 1v1 match** (pairs the next two people searching), or **Host a room** and give up to 7 friends the 4-letter code. In a room, the host picks or edits the scenario, players choose their seats and jets, and the AI flies every seat nobody takes. If a player leaves mid-match, the AI takes over their jet.
 
+**Safety and privacy.** Callsigns, nose-art names and the text in shared missions go through a word filter (`public/js/wordfilter.mjs`, used by both the server and the browser). It sees through leetspeak, stretched letters and spaced-out letters, and it doesn't flag words like *cockpit* or *Scunthorpe*. A callsign that fails falls back to `PilotN`. The server rate-limits each connection and stores nothing. Profiles, medals and campaign progress live in the player's browser. The in-game help has a short privacy note.
+
+**Link previews.** `public/og-card.png` (1200×630), `favicon.svg` and `apple-touch-icon.png` are referenced from the page head. The preview image URLs are absolute (`https://contrail-duel.onrender.com/…`), so update them in `index.html` if the game moves to its own domain.
+
 ## Modes and missions
 
 - **Battle:** the classic fight. Win rounds by being the last side flying, by completing objectives, or by reaching a score limit (points for air kills, ground kills, objectives, and a penalty for being shot down). Respawns are optional.

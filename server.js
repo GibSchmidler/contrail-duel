@@ -5,6 +5,10 @@ const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
 
+// the same word filter the browser uses (an ES module, so it's loaded asynchronously)
+let isClean = () => true;
+import('./public/js/wordfilter.mjs').then((m) => { isClean = m.isClean; }).catch((e) => console.error('word filter failed to load', e));
+
 const PORT = process.env.PORT || 3000;
 const PUBLIC = path.join(__dirname, 'public');
 const VENDOR = path.join(__dirname, 'node_modules', 'three', 'build');
@@ -12,6 +16,7 @@ const VENDOR = path.join(__dirname, 'node_modules', 'three', 'build');
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json',
   '.png': 'image/png',
@@ -108,7 +113,10 @@ wss.on('connection', (ws) => {
     try { msg = JSON.parse(str); } catch { return; }
     switch (msg.t) {
       case 'hello':
-        ws.name = String(msg.name || ws.name).replace(/[^\w \-]/g, '').slice(0, 16) || ws.name;
+        {
+          const name = String(msg.name || '').replace(/[^\w \-]/g, '').trim().slice(0, 16);
+          if (name && isClean(name)) ws.name = name;
+        }
         send(ws, { t: 'welcome', id: ws.id });
         break;
       case 'ping':

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#16324f"/>
+      <stop offset="1" stop-color="#08131f"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#sky)"/>
+  <!-- two contrails curving in from the lower left -->
+  <path d="M4 58 C 16 52, 22 44, 30 37" fill="none" stroke="#7fe8ff" stroke-width="3" stroke-linecap="round" opacity="0.85"/>
+  <path d="M10 62 C 22 56, 28 48, 35 41" fill="none" stroke="#7fe8ff" stroke-width="3" stroke-linecap="round" opacity="0.55"/>
+  <!-- the jet, nose up and to the right -->
+  <g transform="translate(40 28) rotate(45) scale(1.15)">
+    <path fill="#eef6ff" d="M0 -17 L2.2 -9 L2.4 -3 L13 5 L13 8.5 L2.8 5.5 L2.6 10 L7 13.5 L7 16 L0 14.5 L-7 16 L-7 13.5 L-2.6 10 L-2.8 5.5 L-13 8.5 L-13 5 L-2.4 -3 L-2.2 -9 Z"/>
+    <path fill="#16324f" d="M0 -12 L1 -8 L-1 -8 Z"/>
+  </g>
+</svg>

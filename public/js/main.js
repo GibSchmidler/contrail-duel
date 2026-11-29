@@ -15,6 +15,7 @@ import { Recorder, drawAar, drawBrief } from './recorder.js';
 import { Profile, renderProfile, MEDAL_BY_ID } from './profile.js';
 import { Campaign, renderCampaign, missionById } from './campaign.js';
 import { sanitizeArt } from './noseart.js';
+import { isClean } from './wordfilter.mjs';
 import { JETS, COUNTRIES, JETS_OF, jetOf, DEFAULT_JET } from './aircraft.js';
 import { Wrecks } from './wreck.js';
 import { Input } from './input.js';
@@ -2456,7 +2457,9 @@ function fillScenarioSelect(sel, selected) {
 
 // ---- main menu ----
 function readMenu() {
-  settings.name = ($('callsign').value || 'Viper').replace(/[^\w \-]/g, '').slice(0, 16) || 'Viper';
+  const cs = ($('callsign').value || 'Viper').replace(/[^\w \-]/g, '').trim().slice(0, 16) || 'Viper';
+  if (isClean(cs)) settings.name = cs;
+  else { $('callsign').value = settings.name = isClean(settings.name || '') && settings.name ? settings.name : 'Viper'; toast('That callsign isn\'t allowed. Pick another one.'); }
   settings.invert = $('invert').checked;
   settings.sound = $('sound').checked;
   settings.coach = $('coach').checked;

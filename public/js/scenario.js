@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { JETS, JETS_OF, COUNTRIES, DEFAULT_JET } from './aircraft.js';
 import { MAPS, TIMES, WEATHER, ARENA_RADIUS } from './world.js';
 import { UNITS } from './ground.js';
+import { clean } from './wordfilter.mjs';
 
 export const MAX_PER_SIDE = 8;
 export const SKILL_LABELS = { drone: 'Target drone', rookie: 'Rookie', pilot: 'Veteran', ace: 'Ace' };
@@ -14,6 +15,8 @@ export const SIDE_COLORS = ['#7fb8ff', '#ff8a7a'];
 const clamp = (x, a, b, d) => (typeof x === 'number' && isFinite(x) ? Math.min(b, Math.max(a, x)) : d);
 const pick = (x, obj, d) => (Object.prototype.hasOwnProperty.call(obj, x) ? x : d);
 const str = (x, n, d) => (typeof x === 'string' ? x.replace(/[<>&"]/g, '').slice(0, n) || d : d);
+// text other players will read (mission names, briefings, labels, messages): bad words masked
+const txt = (x, n, d) => clean(str(x, n, d));
 
 // jet field: 'choice' (the human pilot's own pick), 'random', 'c:<country>', 'lead' (same as slot 1), or a jet key
 export function validJetSpec(j) {
@@ -254,7 +257,7 @@ export function blankScenario() {
 export function sanitize(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const out = {
-    v: 1, id: str(r.id, 24, 'u' + Math.random().toString(36).slice(2, 8)), name: str(r.name, 48, 'Untitled'), desc: str(r.desc, 200, ''),
+    v: 1, id: str(r.id, 24, 'u' + Math.random().toString(36).slice(2, 8)), name: txt(r.name, 48, 'Untitled'), desc: txt(r.desc, 200, ''),
     map: pick(r.map, MAPS, 'islands'), time: pick(r.time, TIMES, 'day'), weather: pick(r.weather, WEATHER, 'scattered'),
     rounds: Math.round(clamp(r.rounds, 1, 9, 3)), timeLimit: Math.round(clamp(r.timeLimit, 0, 60, 0)), sides: [],
     mode: pick(r.mode, MODES, 'battle'), briefing: typeof r.briefing === 'string' ? r.briefing.replace(/[<>]/g, '').slice(0, 1500) : '',
@@ -264,7 +267,7 @@ export function sanitize(raw) {
   const pts = (a, n, alt) => (Array.isArray(a) ? a : []).slice(0, n).filter((q) => Array.isArray(q)).map((q) => (alt ? [P(q[0]), P(q[1]), clamp(q[2], 100, 12000, 2000)] : [P(q[0]), P(q[1])]));
   out.units = (Array.isArray(r.units) ? r.units : []).slice(0, MAX_UNITS).filter((u) => u && UNITS[u.key]).map((u) => ({
     key: u.key, side: side01(u.side), x: P(u.x), z: P(u.z), hdg: clamp(u.hdg, -360, 720, 0),
-    name: str(u.name, 24, ''), emcon: u.emcon === 'ambush' ? 'ambush' : 'on', ...(u.route ? { route: pts(u.route, 12) } : {}),
+    name: txt(u.name, 24, ''), emcon: u.emcon === 'ambush' ? 'ambush' : 'on', ...(u.route ? { route: pts(u.route, 12) } : {}),
   }));
   const slotOf = (q) => ({
     pilot: q && q.pilot === 'human' ? 'human' : 'ai',
@@ -273,27 +276,27 @@ export function sanitize(raw) {
     loadout: typeof (q && q.loadout) === 'string' ? q.loadout.slice(0, 16) : '',
     ...(q && q.ai && typeof q.ai === 'object' ? { ai: aiConfig({ skill: pick(q.skill, SKILL_LABELS, 'pilot'), ai: q.ai }) } : {}),
     ...(q && Array.isArray(q.route) && q.route.length ? { route: pts(q.route, 12, true) } : {}),
-    ...(q && typeof q.name === 'string' && q.name.trim() ? { name: str(q.name.trim(), 16, '') } : {}),
+    ...(q && typeof q.name === 'string' && q.name.trim() ? { name: txt(q.name.trim(), 16, '') } : {}),
   });
   out.waves = (Array.isArray(r.waves) ? r.waves : []).slice(0, MAX_WAVES).map((w, i) => ({
-    id: Math.round(clamp(w && w.id, 0, 999, i + 1)), name: str(w && w.name, 24, `Wave ${i + 1}`), side: side01(w && w.side),
+    id: Math.round(clamp(w && w.id, 0, 999, i + 1)), name: txt(w && w.name, 24, `Wave ${i + 1}`), side: side01(w && w.side),
     x: P(w && w.x), z: P(w && w.z, -20000), alt: clamp(w && w.alt, 300, 12000, 4000), spd: clamp(w && w.spd, 120, 400, 240),
     hdg: w && w.hdg != null ? clamp(w.hdg, -360, 720, 0) : null, form: pick(w && w.form, FORMATIONS, 'line'), spacing: clamp(w && w.spacing, 300, 5000, 1200),
     when: w && w.when === 'trigger' ? 'trigger' : 'time', t: clamp(w && w.t, 0, 3600, 60),
     slots: (Array.isArray(w && w.slots) ? w.slots : []).slice(0, MAX_PER_SIDE).map((q) => ({ ...slotOf(q), pilot: 'ai' })),
   })).filter((w) => w.slots.length);
-  out.markers = (Array.isArray(r.markers) ? r.markers : []).slice(0, MAX_MARK).map((m) => ({ x: P(m && m.x), z: P(m && m.z), label: str(m && m.label, 24, ''), icon: pick(m && m.icon, MARKER_ICONS, 'wp') }));
+  out.markers = (Array.isArray(r.markers) ? r.markers : []).slice(0, MAX_MARK).map((m) => ({ x: P(m && m.x), z: P(m && m.z), label: txt(m && m.label, 24, ''), icon: pick(m && m.icon, MARKER_ICONS, 'wp') }));
   const zone = (o) => ({ x: P(o && o.x), z: P(o && o.z), r: clamp(o && o.r, 300, 15000, 2500) });
   const refs = (a, max) => (Array.isArray(a) ? a : []).map((x) => Math.round(+x)).filter((x) => x >= 0 && x < max).slice(0, MAX_UNITS);
   out.objectives = (Array.isArray(r.objectives) ? r.objectives : []).slice(0, MAX_OBJ).map((o, i) => ({
     id: Math.round(clamp(o && o.id, 0, 999, i + 1)), side: side01(o && o.side), kind: pick(o && o.kind, OBJ_KINDS, 'destroy'),
-    label: str(o && o.label, 60, ''), units: refs(o && o.units, out.units.length), n: Math.round(clamp(o && o.n, 1, 99, 4)),
+    label: txt(o && o.label, 60, ''), units: refs(o && o.units, out.units.length), n: Math.round(clamp(o && o.n, 1, 99, 4)),
     t: clamp(o && o.t, 10, 3600, 300), ...zone(o), optional: !!(o && o.optional), pts: Math.round(clamp(o && o.pts, 0, 99, 3)),
   }));
   out.triggers = (Array.isArray(r.triggers) ? r.triggers : []).slice(0, MAX_TRIG).map((t, i) => ({
     id: i + 1, when: pick(t && t.when, TRIG_WHEN, 'time'), t: clamp(t && t.t, 0, 3600, 60), side: side01(t && t.side), ...zone(t),
     unit: Math.round(clamp(t && t.unit, 0, MAX_UNITS - 1, 0)), wave: Math.round(clamp(t && t.wave, 0, 999, 1)), obj: Math.round(clamp(t && t.obj, 0, 999, 1)), n: Math.round(clamp(t && t.n, 1, 99, 3)),
-    do: pick(t && t.do, TRIG_DO, 'message'), text: str(t && t.text, 120, ''), target: Math.round(clamp(t && t.target, 0, 999, 1)), winSide: side01(t && t.winSide),
+    do: pick(t && t.do, TRIG_DO, 'message'), text: txt(t && t.text, 120, ''), target: Math.round(clamp(t && t.target, 0, 999, 1)), winSide: side01(t && t.winSide),
   }));
   const ru = r.rules && typeof r.rules === 'object' ? r.rules : {}, rp = ru.pts || {};
   out.rules = {

@@ -1,5 +1,7 @@
 // Nose art: a small painted design plus an optional name, drawn onto a canvas that becomes a
 // decal on both sides of the jet's nose. The nose points left on the canvas (flip for the right side).
+import { isClean } from './wordfilter.mjs';
+
 export const ART = {
   none: 'None', shark: 'Shark mouth', flames: 'Flames', bolt: 'Lightning bolt', checker: 'Checkerboard',
   star: 'Star', skull: 'Skull', ace: 'Ace of spades', stripes: 'Tiger stripes', kills: 'Kill marks',
@@ -10,7 +12,8 @@ export function sanitizeArt(a) {
   if (!a || typeof a !== 'object') return null;
   const d = ART[a.d] ? a.d : 'none';
   const c = ART_COLORS.includes(a.c) ? a.c : ART_COLORS[0];
-  const text = typeof a.text === 'string' ? a.text.replace(/[^\w \-!'.&]/g, '').slice(0, 14) : '';
+  let text = typeof a.text === 'string' ? a.text.replace(/[^\w \-!'.&]/g, '').slice(0, 14) : '';
+  if (!isClean(text)) text = '';
   return d === 'none' && !text ? null : { d, c, text };
 }
 

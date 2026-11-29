@@ -1,6 +1,7 @@
 // Pilot profile: career statistics, medals and achievements, best time-trial times and completed
 // training lessons, saved in this browser. Also renders the profile screen with the nose-art editor.
 import { ART, ART_COLORS, drawArt, sanitizeArt } from './noseart.js';
+import { isClean } from './wordfilter.mjs';
 
 const KEY = 'contrail-profile';
 export const MEDALS = [
@@ -152,7 +153,12 @@ export function renderProfile(root, P, settings, hooks) {
   root.querySelector('#pfArt').onclick = (e) => { const b = e.target.closest('button[data-art]'); if (!b) return; cur.d = b.dataset.art; paint(); commit(); };
   root.querySelector('#pfColor').onchange = (e) => { cur.c = e.target.value; paint(); commit(); };
   root.querySelector('#pfText').oninput = (e) => { cur.text = e.target.value; paint(); commit(); };
-  root.querySelector('#pfName').onchange = (e) => { settings.name = (e.target.value || 'Viper').replace(/[^\w \-]/g, '').slice(0, 16) || 'Viper'; hooks.save(); };
+  root.querySelector('#pfName').onchange = (e) => {
+    const n = (e.target.value || 'Viper').replace(/[^\w \-]/g, '').trim().slice(0, 16) || 'Viper';
+    if (isClean(n)) settings.name = n;
+    e.target.value = settings.name; hooks.save();
+  };
+  root.querySelector('#pfText').onchange = (e) => { if (!isClean(e.target.value)) { e.target.value = cur.text = ''; paint(); commit(); } };
   root.querySelector('#pfClose').onclick = () => hooks.close();
   root.querySelector('#pfReset').onclick = () => { if (confirm('Reset all career statistics, medals and best times?')) { P.d = blank(); P.save(); renderProfile(root, P, settings, hooks); } };
 }
