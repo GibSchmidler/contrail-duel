@@ -69,7 +69,7 @@ Pick a built-in mission on the main menu (duels, 2v2, 4v4 furball, Raptors vs Fl
 - **AI pilots (⚙ on each slot):**
   - **Personality** preset: balanced, aggressive, reckless, cautious, scared, BVR sniper, dogfighter, loyal wingman or lone wolf.
   - **Sliders (0-100):** reflexes, awareness, gunnery, flying, tactics, aggression, courage and teamwork. Experience sets the abilities; personality sets the temperament; every slider can be fine-tuned.
-  - **Orders:** hunt; patrol (orbit the start point, commit inside a range); escort slot 1; ambush (wait low with the radar off, invisible to warning receivers); fly a route (draw the waypoints on the map); strike ground targets; or target drone.
+  - **Orders:** hunt; patrol (orbit the start point, commit inside a range); escort slot 1 (flies with the lead and circles above it as top cover while it attacks low; strikers that have dropped everything join it); ambush (wait low with the radar off, invisible to warning receivers); fly a route (draw the waypoints on the map); strike ground targets; or target drone.
   - **Rules:** weapons (all, IR and guns, guns only, hold), target priority (nearest, biggest threat, humans first, damaged first) and preferred range.
 
 The other tabs build missions. Everything with a position can be placed and dragged on the map, and right-clicked to delete:

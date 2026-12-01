@@ -241,6 +241,19 @@ export class AIPilot {
     o.wantStt = false;
   }
 
+  // Escorting with no fighters about: fly formation, but when the lead goes low to attack, circle
+  // above it out of reach of shoulder-launched missiles and guns, ready to drop on anyone who comes
+  // for it. A SAM locking it up sends it back down into formation with the lead.
+  highCover(lead, idx, threat, o) {
+    const P = this.plane;
+    this.mode = 'escort';
+    const gl = groundHeight(lead.pos.x, lead.pos.z);
+    const spiked = threat && (threat.lock || threat.launch || threat.active);
+    if (spiked || lead.pos.y - gl > 2500 || lead.pos.distanceTo(P.pos) > 12000) { this.formation(lead, idx, o); return o; }
+    this.orbit(lead.pos, 3500, Math.max(4300, gl + 2500), o, 0.9);
+    return o;
+  }
+
   // Return fire at the bandit before defending, if it is locked and inside the launch zone.
   counterShot(dt, target, ctx, o) {
     const P = this.plane, C = this.A.cfg;
@@ -320,13 +333,20 @@ export class AIPilot {
       // nearest useful target (prefer what it was told to hit, then air defences that threaten it)
       let best = null, bs = 1e12;
       for (const u of targets) {
+        if (this.shotAt && (this.shotAt.get(u) || 0) > this.time) continue;   // a missile is already on its way to it
         const k = keys.find((kk) => can(kk, u));
         if (!k) continue;
         const wc = WEAPONS[k].cls;
         let sc = u.pos.distanceTo(P.pos) * (ctx.priority && ctx.priority.has(u.id) ? 0.3 : 1);
+        // stand-off shooters clear the guns and short-range SAMs guarding a priority target first
+        if (WEAPONS[k].cls === 'agm' && ctx.priority && ctx.priority.size && (u.D.cat === 'aaa' || (u.D.cat === 'sam' && !(u.D.radar && u.D.radar.range > 25000)))
+          && targets.some((v) => ctx.priority.has(v.id) && v.pos.distanceTo(u.pos) < 3000)) sc *= 0.3;
         // ARMs and stand-off weapons go for air defences first; bombs and rockets leave the
         // long-range SAM batteries alone (that's a job for the SEAD jets) and avoid the guns
-        if (wc === 'arm' || wc === 'agm') sc *= u.D.cat === 'sam' ? 0.5 : 1;
+        // (a Maverick shooter leaves a long-range SAM that is still dark for later: the guns and
+        // short-range missiles over the target are the ones about to shoot at its flight)
+        if (wc === 'arm') sc *= u.D.cat === 'sam' ? 0.5 : 1;
+        else if (wc === 'agm') sc *= u.D.cat === 'aaa' ? 0.5 : u.D.cat !== 'sam' ? 1 : u.D.radar && u.D.radar.range > 25000 && !u.radarMode ? 1.2 : 0.5;
         else if (wc === 'bomb' || wc === 'rkt' || wc === 'gbomb') sc *= u.D.cat === 'sam' && u.D.radar && u.D.radar.range > 25000 ? 4 : u.D.cat === 'sam' || u.D.cat === 'aaa' ? 1.4 : 1;
         if (sc < bs) { bs = sc; best = u; key = k; }
       }
@@ -349,12 +369,15 @@ export class AIPilot {
       this.diving = false;
       // weapon away: turn off the target and climb out of the SAM envelope, then come back around
       this.agCd -= dt;
-      _d.copy(P.pos).sub(T.pos); _d.y = 0; _d.normalize(); _d.y = 0.25; _d.normalize();
+      _d.copy(P.pos).sub(T.pos); _d.y = 0; _d.normalize(); _d.y = P.speed < 170 ? 0.02 : 0.25; _d.normalize();   // slow: run out level and get the speed back first
       steer(P, _d, A.maxPull, o); o.throttle = 1.15;
-      if (this.agCd <= 0) { this.agPhase = 'ingress'; if (!T.alive) this.agTgt = null; }
+      if (this.agCd <= 0) { this.agPhase = 'ingress'; if (!T.alive || this.agRepick) this.agTgt = null; this.agRepick = false; }
       return true;
     }
-    const cruise = Math.max(groundHeight(P.pos.x, P.pos.z) + 1800, w.cls === 'bomb' || w.cls === 'rkt' ? 3000 : w.cls === 'ashm' ? 1200 : 5000);
+    // rocket passes start from about 1,500 m above the target: any higher and the jet arrives on top
+    // of it before the dive angle is right, aborts and climbs away again
+    const cruise = w.cls === 'rkt' ? Math.max(groundHeight(P.pos.x, P.pos.z) + 900, T.pos.y + 1500)
+      : Math.max(groundHeight(P.pos.x, P.pos.z) + 1800, w.cls === 'bomb' ? 3000 : w.cls === 'ashm' ? 1200 : 5000);
     let release = false;
     switch (w.cls) {
       case 'arm': case 'ashm': {
@@ -393,8 +416,8 @@ export class AIPilot {
         if (this.agPhase === 'egress') break;
         if (!this.diving) {
           const top = T.pos.y + (rk ? 1500 : 2600);
-          _d.copy(los); _d.y = 0; _d.normalize(); _d.y = clamp((Math.max(cruise, top) - P.pos.y) / 2000, -0.3, 0.35);
-          steer(P, _d.normalize(), 0.7, o); o.throttle = 1.0;
+          _d.copy(los); _d.y = 0; _d.normalize(); _d.y = clamp((Math.max(cruise, top) - P.pos.y) / 2000, -0.3, P.speed < 170 ? 0.05 : 0.35);
+          steer(P, _d.normalize(), 0.7, o); o.throttle = P.speed < 200 ? 1.15 : 1.0;
           // level release if the pipper happens to cross the target on the way in
           if (!rk && hd < 9000) { const ip = impactPoint(P, key); release = !!ip && ip.pos.distanceTo(T.pos) < tol; }
         } else {
@@ -418,6 +441,8 @@ export class AIPilot {
       o.missile = true;
       this.agCd2 = w.cls === 'rkt' ? 0.1 : w.cls === 'bomb' ? 0.26 : 1.2;
       this.agShots = (this.agShots || 0) + 1;
+      // a guided missile is on its way: don't waste the next one on the same target, pick another
+      if (w.cls === 'agm' || w.cls === 'arm') { (this.shotAt || (this.shotAt = new Map())).set(T, this.time + dist / 280 + 4); this.agRepick = true; }
       this.ripple = (w.cls === 'bomb' && this.agShots < 2) || (w.cls === 'rkt' && this.agShots < 6) ? 1 : 0;
       // rockets ripple, iron bombs go in pairs, everything else one per pass
       if ((w.cls !== 'rkt' && w.cls !== 'bomb') || this.agShots >= (w.cls === 'rkt' ? 6 : 2)) {
@@ -591,7 +616,10 @@ export class AIPilot {
     // ---------- strike: go after ground targets unless a fighter is right on top of it ----------
     if (strikeJob && !(known && trueDist < 6000 && countOf(P.stores, 'srm') + nM > 0) && this.strike(dt, ctx, o, agKeys)) return o;
     if (!hasTgt) {
-      // nobody left in the air
+      // nobody in the air: an escort (or a striker with its bombs gone) stays with its lead instead
+      // of going back to patrol home
+      const ld = ctx.lead && ctx.lead !== P && ctx.lead.alive ? ctx.lead : null;
+      if (ld && (C.ord === 'escort' || C.ord === 'strike')) return this.highCover(ld, ctx.idx || 1, threat, o);
       if (ctx.route && ctx.route.length && C.ord === 'route') return this.followRoute(ctx.route, o);
       if (ctx.anchor) { this.mode = 'patrol'; this.orbit(ctx.anchor, 5000, Math.max(2500, ctx.anchor.y), o, 0.8); return o; }
       _d.copy(P.fwd); _d.y = 0.05; _d.normalize();
