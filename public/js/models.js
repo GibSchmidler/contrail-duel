@@ -165,72 +165,6 @@ function controlSurface(pts, t, cuts, H = HINGE, nu = 7) {
   });
   return { main, parts };
 }
-// Fuselage section: a lathe whose cross-section is a superellipse (n = 2 round, < 2 chined
-// diamond, > 2 boxier). Shares the seam so normals are smooth all round.
-function fuselageGeo(prof, segs, sx, sy, y = 0, n = 2) {
-  const pos = [], idx = [];
-  const ex = 2 / n;
-  for (const [r0, z] of prof) {
-    const r = Math.max(r0, 0.001);
-    for (let k = 0; k < segs; k++) {
-      const a = (k / segs) * PI * 2, c = Math.cos(a), s = Math.sin(a);
-      pos.push(Math.sign(c) * Math.abs(c) ** ex * r * sx, y + Math.sign(s) * Math.abs(s) ** ex * r * sy, z);
-    }
-  }
-  for (let i = 0; i < prof.length - 1; i++) for (let k = 0; k < segs; k++) {
-    const a = i * segs + k, b = i * segs + ((k + 1) % segs), c = a + segs, d = b + segs;
-    idx.push(a, c, b, b, c, d);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setIndex(idx); g.computeVertexNormals();
-  // the normals should point outward: flip them if the ring winding made them point in
-  const P = g.attributes.position, N = g.attributes.normal, mid = Math.floor(prof.length / 2) * segs;
-  if (N.getX(mid) * P.getX(mid) + N.getY(mid) * (P.getY(mid) - y) < 0) { for (let i = 0; i < N.array.length; i++) N.array[i] *= -1; }
-  return orient(g);
-}
-// Engine intake / nacelle: a rounded-rectangle tube from the raked mouth at z0 back to z1, with a
-// lip and a dark duct. Corner points are offset per intake type (the rake of the mouth).
-function nacelleGeo(n) {
-  const K = 28, hw = n.w / 2, hh = n.h / 2, hw1 = n.w1 / 2, hh1 = n.h1 / 2, L = n.lip;
-  const sq = n.intake === 'caret' ? 2.6 : n.intake === 'chin' || n.intake === 'chin2' ? 3.4 : 3.0;
-  const rake = (u, v) => n.intake === 'rect' || n.intake === 'dsi' ? L * (1 - v) / 2
-    : n.intake === 'chin' || n.intake === 'chin2' ? L * (1 + v) / 2
-    : n.intake === 'caret' ? L * (0.5 - 0.25 * u - 0.25 * v) : 0;
-  const ring = (cw, ch, zf, zAt) => {
-    const out = [];
-    for (let k = 0; k < K; k++) {
-      const a = (k / K) * PI * 2, c = Math.cos(a), s = Math.sin(a);
-      const u = Math.sign(c) * Math.abs(c) ** (2 / sq), v = Math.sign(s) * Math.abs(s) ** (2 / sq);
-      out.push([n.x + u * cw, n.y + v * ch, zAt(u, v, zf)]);
-    }
-    return out;
-  };
-  const zMid = n.z0 + L + (n.z1 - n.z0) * 0.25;
-  const rings = [
-    ring(hw, hh, n.z0, (u, v) => n.z0 + rake(u, v)),
-    ring(hw * 1.01, hh * 1.01, zMid, () => zMid),
-    ring(hw1, hh1, n.z1, () => n.z1),
-  ];
-  const tube = (rs, close) => {
-    const pos = [], idx = [];
-    for (const r of rs) for (const p of r) pos.push(...p);
-    for (let i = 0; i < rs.length - 1; i++) for (let k = 0; k < K; k++) {
-      const a = i * K + k, b = i * K + ((k + 1) % K), c = a + K, d = b + K;
-      idx.push(a, b, c, b, d, c);
-    }
-    if (close) { const base = pos.length / 3, last = rs[rs.length - 1]; const cx = last.reduce((s, p) => s + p[0], 0) / K, cy = last.reduce((s, p) => s + p[1], 0) / K; pos.push(cx, cy, last[0][2]); for (let k = 0; k < K; k++) idx.push(base, (rs.length - 1) * K + k, (rs.length - 1) * K + ((k + 1) % K)); }
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
-    return g;
-  };
-  const outer = tube(rings, false);
-  // flip the normals outward if needed (compare against the ring centre)
-  { const P = outer.attributes.position, N = outer.attributes.normal, i = K + 3; if (N.getX(i) * (P.getX(i) - n.x) + N.getY(i) * (P.getY(i) - n.y) < 0) for (let j = 0; j < N.array.length; j++) N.array[j] *= -1; }
-  const inner = (s) => ring(hw * s, hh * s, 0, (u, v) => n.z0 + rake(u, v));
-  const lipRing = inner(0.84), duct = [lipRing, ring(hw * 0.8, hh * 0.78, 0, (u, v) => n.z0 + rake(u, v) + 0.9)];
-  const lip = tube([rings[0], lipRing], false);
-  return { outer: orient(outer), lip: orient(lip), duct: tube(duct, true) };
-}
 // z range of a polygon [[x, z]...] cut at x = xs (for placing decals on wings)
 function chordAt(pts, xs) {
   let zmin = 1e9, zmax = -1e9;
@@ -359,8 +293,8 @@ function detailMaps(key, M, box, cuts) {
   const stroke = (c, pts, a = 0.5, w = 1.1, col = '40,40,40') => { c.strokeStyle = `rgba(${col},${a})`; c.lineWidth = w; c.beginPath(); pts.forEach(([u, v], i) => (i ? c.lineTo(u, v) : c.moveTo(u, v))); c.stroke(); };
   // an engraved panel line: soft grime wash, the dark line, a faint light edge
   const pline = (c, pts, strength = 1) => {
-    c.save(); c.filter = 'blur(2px)'; stroke(c, pts, 0.16 * strength, 4); c.restore();
-    stroke(c, pts, 0.55 * strength, 1.1);
+    c.save(); c.filter = 'blur(2px)'; stroke(c, pts, 0.1 * strength, 4); c.restore();
+    stroke(c, pts, 0.34 * strength, 1.0);
     stroke(c, pts.map(([u, v]) => [u + 0.8, v + 0.8]), 0.1 * strength, 0.8, '255,255,255');
   };
   const rivets = (c, pts, a = 0.22, step = 5) => {
@@ -371,8 +305,10 @@ function detailMaps(key, M, box, cuts) {
     }
   };
   const panel = (c, u, v, w, h, a = 1) => {
-    pline(c, [[u, v], [u + w, v], [u + w, v + h], [u, v + h], [u, v]], 0.8 * a);
-    c.fillStyle = `rgba(45,45,45,${0.35 * a})`;
+    // a removable panel: its paint is a slightly different shade, outlined by a fine seam
+    c.fillStyle = rnd() < 0.5 ? `rgba(255,255,255,${0.035 * a})` : `rgba(0,0,0,${0.04 * a})`; c.fillRect(u, v, w, h);
+    pline(c, [[u, v], [u + w, v], [u + w, v + h], [u, v + h], [u, v]], 0.55 * a);
+    c.fillStyle = `rgba(45,45,45,${0.22 * a})`;
     for (const [px, py] of [[u + 2, v + 2], [u + w - 2, v + 2], [u + 2, v + h - 2], [u + w - 2, v + h - 2], [u + w / 2, v + 2], [u + w / 2, v + h - 2]]) c.fillRect(px - 0.7, py - 0.7, 1.4, 1.4);
   };
   // mottled, faded paint and streaks running back with the airflow
@@ -407,7 +343,7 @@ function detailMaps(key, M, box, cuts) {
     for (const f of [0.33, 0.62]) { const x = x0 + (x1 - x0) * f, [a, b] = chordAt(pts, x); pline(c, [[U(a + (b - a) * 0.14), X(x)], [U(b - (b - a) * HINGE), X(x)]], 0.7); }
     pline(c, along(0.45, x0 + e, x0 + (x1 - x0) * 0.8, 8), 0.6);
     // access panels and fuel caps
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 2; i++) {
       const x = x0 + (x1 - x0) * (0.15 + rnd() * 0.6), [a, b] = chordAt(pts, x), z = a + (b - a) * (0.25 + rnd() * 0.35);
       const w = (0.3 + rnd() * 0.5) * pxm, h = (0.25 + rnd() * 0.4) * (TH / box.xmax);
       panel(c, U(z) - w / 2, X(x) - h / 2, w, h, 0.8);
@@ -429,7 +365,7 @@ function detailMaps(key, M, box, cuts) {
     }
     const lng = (fx) => { const pts = []; for (let i = 0; i <= 24; i++) { const z = zN + (zT - zN) * (0.1 + 0.85 * (i / 24)); pts.push([U(z), X(bodyW(z) * fx)]); } return pts; };
     pline(c, lng(0.18), 0.7); pline(c, lng(0.62), 0.8); rivets(c, lng(0.4), 0.15);
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 6; i++) {
       const z = zN + (zT - zN) * (0.12 + rnd() * 0.75), w = bodyW(z) * (0.15 + rnd() * 0.65);
       const pw = (0.35 + rnd() * 0.9) * pxm, ph = (0.2 + rnd() * 0.45) * (TH / box.xmax);
       panel(c, U(z) - pw / 2, X(w) - ph / 2, pw, ph, 0.9);
@@ -457,7 +393,7 @@ function detailMaps(key, M, box, cuts) {
     const lng = (dy) => { const pts = []; for (let i = 0; i <= 24; i++) { const z = zN + (zT - zN) * (0.1 + 0.85 * (i / 24)); pts.push([U(z), Y(fy + rAt(z) * F.sy * dy)]); } return pts; };
     pline(c, lng(0.35), 0.8); pline(c, lng(-0.45), 0.7); rivets(c, lng(0.05), 0.15);
     for (const n of M.nacelles || []) { pline(c, [[U(n.z0 + n.lip + 0.4), Y(n.y + n.h / 2)], [U(n.z0 + n.lip + 0.4), Y(n.y - n.h / 2)]], 1); pline(c, [[U(n.z0 + 1), Y(n.y)], [U(n.z1), Y(n.y)]], 0.6); }
-    for (let i = 0; i < 12; i++) { const z = zN + (zT - zN) * (0.15 + rnd() * 0.7), r = rAt(z) * F.sy, y = fy + (rnd() - 0.4) * r * 1.4; const pw = (0.3 + rnd() * 0.8) * pxm, ph = (0.2 + rnd() * 0.4) * (SH / (box.ymax - box.ymin)); panel(c, U(z) - pw / 2, Y(y) - ph / 2, pw, ph, 0.9); }
+    for (let i = 0; i < 5; i++) { const z = zN + (zT - zN) * (0.15 + rnd() * 0.7), r = rAt(z) * F.sy, y = fy + (rnd() - 0.4) * r * 1.4; const pw = (0.3 + rnd() * 0.8) * pxm, ph = (0.2 + rnd() * 0.4) * (SH / (box.ymax - box.ymin)); panel(c, U(z) - pw / 2, Y(y) - ph / 2, pw, ph, 0.9); }
     // vertical tail: rudder hinge, tip cap, a rib
     const fs = M.fins, fy0 = fs.y0, ck = Math.cos(fs.cant || 0), fp = fs.pts.map(([z, y]) => [y, z]), [h0, h1] = spanRange(fp), hh = h1 - h0;
     const at = (h, f) => { const [a, b] = chordAt(fp, h); return [U(a + (b - a) * f), Y(fy0 + h * ck)]; };
@@ -800,7 +736,7 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   const FS = P.fin != null ? paintSet({ ...P, top: P.fin, belly: P.fin, patch: P.fin, patch2: P.fin, pattern: 'plain' }, scorch) : null;
   const finMat = FS ? FS.smooth : paintS;
   const F = M.fus, round = F.segs > 8;
-  const radome = std({ color: P.radome, roughness: 0.55, metalness: 0.02, side: THREE.DoubleSide, envMapIntensity: 0.7 });
+  const radome = std({ color: P.radome, roughness: 0.55, metalness: 0.02, flatShading: !round, side: THREE.DoubleSide, envMapIntensity: 0.7 });
   if (wreck) radome.color.lerp(new THREE.Color(0x111111), scorch * 0.8);
   const add = (geo, mat, part, parent = g) => { const m = new THREE.Mesh(geo, mat); m.userData.part = part; parent.add(m); return m; };
   const both = (geo, mat, partR, partL) => { add(geo, mat, partR); add(mirrorX(geo), mat, partL || partR); };
@@ -815,7 +751,7 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
 
   // fuselage: radome, forward fuselage and the rest, split where the airframe would tear.
   // Stealth jets get a chined (diamond-ish) cross-section.
-  const prof = smoothProf(F.prof), segs = round ? 28 : 24, sqn = F.n ?? (round ? 2 : 1.55);
+  const prof = smoothProf(F.prof), segs = round ? 24 : F.segs, fusMat = round ? paintS : paint;
   const sp = F.split;
   const k = prof.findIndex(([, z]) => z > sp);
   const [r0, z0] = prof[k - 1], [r1, z1] = prof[k];
@@ -823,9 +759,9 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   const front = [...prof.slice(0, k), [rs, sp]], back = [[rs, sp], ...prof.slice(k)];
   const radLen = Math.min(2.4, (sp - prof[0][1]) * 0.55);
   const rk = Math.max(1, front.findIndex(([, z]) => z > prof[0][1] + radLen));
-  add(fuselageGeo(front.slice(0, rk + 1), segs, F.sx, F.sy, F.y || 0, sqn), radome, 'nose');
-  add(fuselageGeo(front.slice(rk), segs, F.sx, F.sy, F.y || 0, sqn), paintS, 'nose');
-  add(fuselageGeo(back, segs, F.sx, F.sy, F.y || 0, sqn), paintS, 'core');
+  add(lathe(front.slice(0, rk + 1), segs, F.sx, F.sy, F.y || 0), radome, 'nose');
+  add(lathe(front.slice(rk), segs, F.sx, F.sy, F.y || 0), fusMat, 'nose');
+  add(lathe(back, segs, F.sx, F.sy, F.y || 0), fusMat, 'core');
   const rAt = (z) => { for (let i = 1; i < prof.length; i++) if (prof[i][1] >= z) { const [ra, za] = prof[i - 1], [rb, zb] = prof[i]; return ra + (rb - ra) * ((z - za) / Math.max(1e-6, zb - za)); } return prof[prof.length - 1][0]; };
   if (wreck) {
     const cap = new THREE.CircleGeometry(rs * 0.92, 10); cap.scale(F.sx, F.sy, 1); cap.translate(0, F.y || 0, sp);
@@ -833,33 +769,43 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   }
 
   // lifting body between the engines (Flankers, MiG-29, F-15), LERX, tail stinger
-  if (M.body) { const b = M.body; const geo = foil(b.pts, b.t, 4, 8); geo.translate(0, b.y, 0); both(geo, paintS, 'core'); }
+  if (M.body) { const b = M.body; const geo = panelXZ(b.pts, b.t); geo.translate(0, b.y, 0); both(geo, paint, 'core'); }
   if (M.lerx) { const b = M.lerx; const geo = foil(b.pts, b.t, 4, 7); geo.translate(0, b.y, 0); both(geo, paintS, 'core'); }
   if (M.stinger) {
     const s = M.stinger;
     add(lathe(smoothProf([[s.r, s.z0], [s.r * 0.95, (s.z0 + s.z1) / 2], [s.r * 0.6, s.z1 - 0.3], [0.05, s.z1]]), 16, 1, 1, s.y), paintS, 'core');
   }
 
-  // intakes and engine nacelles: rounded, with a raked lip and a dark duct
+  // intakes and engine nacelles: boxes whose front face is raked like the real intake mouth
   for (const n of M.nacelles || []) {
-    const hw = n.w / 2, hh = n.h / 2, hw1 = n.w1 / 2, x = n.x, y = n.y, zf = n.z0, zb = n.z1, L = n.lip;
-    const put = (geo, mat) => (x === 0 ? add(geo, mat, 'core') : both(geo, mat, 'core'));
+    const hw = n.w / 2, hh = n.h / 2, hw1 = n.w1 / 2, hh1 = n.h1 / 2;
+    const zf = n.z0, zb = n.z1, L = n.lip;
+    // front corners (tl, tr, br, bl)
+    let ztl = zf, ztr = zf, zbr = zf, zbl = zf;
+    if (n.intake === 'rect' || n.intake === 'dsi') { zbl = zbr = zf + L; }                     // top lip forward
+    if (n.intake === 'chin' || n.intake === 'chin2') { ztl = ztr = zf + L; }                   // lower lip forward ("smile")
+    if (n.intake === 'caret') { zbr = zf + L * 0.5; ztl = zf + L * 0.5; zbl = zf + L; }         // swept in two planes
+    const x = n.x, y = n.y;
+    const fq = [[x - hw, y + hh, ztl], [x + hw, y + hh, ztr], [x + hw, y - hh, zbr], [x - hw, y - hh, zbl]];
+    const bq = [[x - hw1, y + hh1, zb], [x + hw1, y + hh1, zb], [x + hw1, y - hh1, zb], [x - hw1, y - hh1, zb]];
+    let geo;
     if (n.intake === 'round') {
-      const geo = new THREE.CylinderGeometry(hw, hw1, zb - zf, 16, 1, false, PI, PI); geo.rotateX(PI / 2); geo.scale(1, hh / hw, 1); geo.translate(x - hw * 0.4, y, (zf + zb) / 2);
-      put(orient(geo), paintS);
-      const mouth = new THREE.CircleGeometry(hw * 0.9, 16, PI / 2, PI); mouth.scale(1, hh / hw, 1); mouth.translate(x - hw * 0.4, y, zf + 0.15); put(mouth, _mouth);
-      const c = new THREE.ConeGeometry(hw * 0.45, 0.6, 12); c.rotateX(-PI / 2); c.translate(x - hw * 0.75, y, zf - 0.15); put(c, _dark);   // half shock cone (Rafale)
-    } else {
-      const N = nacelleGeo(n);
-      put(N.outer, paintS); put(N.lip, paintS); put(N.duct, _mouth);
-    }
+      geo = new THREE.CylinderGeometry(hw, hw1, zb - zf, 12, 1, false, PI, PI); geo.rotateX(PI / 2); geo.scale(1, hh / hw, 1); geo.translate(x - hw * 0.4, y, (zf + zb) / 2);
+    } else geo = block(fq, bq);
+    const mouth = block(fq.map(([a, b, c]) => [x + (a - x) * 0.86, y + (b - y) * 0.82, c + 0.02]), fq.map(([a, b, c]) => [x + (a - x) * 0.86, y + (b - y) * 0.82, c + 0.25]));
+    if (x === 0) { add(geo, paint, 'core'); add(mouth, _mouth, 'core'); }
+    else { both(geo, paint, 'core'); both(mouth, _mouth, 'core'); }
     if (n.intake === 'dsi') { // diverterless bump ahead of the mouth
-      const bump = new THREE.SphereGeometry(1, 14, 8); bump.scale(n.w * 0.32, 0.22, 0.7);
+      const bump = new THREE.SphereGeometry(1, 10, 6); bump.scale(n.w * 0.32, 0.22, 0.7);
       bump.translate(x - Math.sign(x) * hw * 0.9, x === 0 ? y + hh : y + hh * 0.2, zf - 0.1);
-      put(bump, paintS);
+      if (x === 0) add(bump, paint, 'core'); else both(bump, paint, 'core');
+    }
+    if (n.intake === 'round') { // half shock cone (Rafale)
+      const c = new THREE.ConeGeometry(hw * 0.45, 0.6, 8); c.rotateX(-PI / 2); c.translate(x - hw * 0.75, y, zf - 0.15);
+      both(c, _dark, 'core');
     }
     if (n.intake === 'chin2') { // Typhoon's split "smiling" intake
-      const sp2 = new THREE.BoxGeometry(0.06, n.h * 0.8, 0.6); sp2.translate(0, y, zf + L * 0.5 + 0.1);
+      const sp2 = new THREE.BoxGeometry(0.08, n.h * 0.8, 0.5); sp2.translate(0, y, zf + L * 0.5);
       add(sp2, paint, 'core');
     }
   }
@@ -880,7 +826,7 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
       const fq = [[-n.w / 2, n.h / 2, -hz], [n.w / 2, n.h / 2, -hz], [n.w / 2, -n.h / 2, -hz], [-n.w / 2, -n.h / 2, -hz]];
       const bq = [[-n.w / 2, n.h * 0.38, hz], [n.w / 2, n.h * 0.38, hz], [n.w / 2, -n.h * 0.38, hz], [-n.w / 2, -n.h * 0.38, hz]];
       const geo = block(fq, bq); geo.translate(n.x, n.y, n.z);
-      add(geo, _burnt, 'core');
+      add(geo, _petal, 'core');
       const inner = new THREE.PlaneGeometry(n.w * 0.9, n.h * 0.6); inner.translate(n.x, n.y, n.z + hz - 0.05); add(inner, _mouth, 'core');
     } else {
       // engine can, then a ring of overlapping petals ("turkey feathers") that narrows to the exit
@@ -1162,7 +1108,7 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
       }
       flameMats.outer.opacity = 0.08 + ab * 0.55;
       flameMats.inner.opacity = 0.15 + ab * 0.6;
-      flameMats.disc.opacity = 0.35 + eng * 0.3 + ab * 0.3;
+      flameMats.disc.opacity = 0.08 + eng * 0.1 + ab * 0.6;
     },
     dispose() {
       g.traverse((o) => { if (o.geometry && o.userData.part !== 'store') o.geometry.dispose(); });
