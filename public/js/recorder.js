@@ -7,6 +7,23 @@ import { UNITS } from './ground.js';
 import { WEAPONS } from './arsenal.js';
 
 const RATE = 0.2;            // s between samples
+// Values per aircraft / per missile in a frame. Each sample stores position and velocity, so playback
+// can follow a smooth curve between samples instead of a chain of straight lines.
+export const PS = 11;        // id, x, y, z, qx, qy, qz, qw, vx, vy, vz
+export const MS = 9;         // id, x, y, z, side, burning, vx, vy, vz
+const r1 = (v) => Math.round(v * 10) / 10;
+// Cubic Hermite curve through a (velocity va) at s = 0 and b (velocity vb) at s = 1, over h seconds.
+// Writes the position into `pos` and the velocity into `vel`.
+function hermite(a, va, b, vb, h, s, pos, vel) {
+  const s2 = s * s, s3 = s2 * s;
+  const h00 = 2 * s3 - 3 * s2 + 1, h10 = (s3 - 2 * s2 + s) * h, h01 = -2 * s3 + 3 * s2, h11 = (s3 - s2) * h;
+  const d00 = (6 * s2 - 6 * s) / h, d10 = 3 * s2 - 4 * s + 1, d01 = (-6 * s2 + 6 * s) / h, d11 = 3 * s2 - 2 * s;
+  for (const c of ['x', 'y', 'z']) {
+    pos[c] = h00 * a[c] + h10 * va[c] + h01 * b[c] + h11 * vb[c];
+    vel[c] = d00 * a[c] + d10 * va[c] + d01 * b[c] + d11 * vb[c];
+  }
+}
+const _va = new THREE.Vector3(), _vb = new THREE.Vector3(), _pb = new THREE.Vector3();
 const MAX_T = 3600;          // stop recording after an hour
 const _qa = new THREE.Quaternion(), _qb = new THREE.Quaternion();
 
@@ -31,7 +48,7 @@ export class Recorder {
   missilesAt(t) { return this.at(t).missiles; }
   // last time a missile was recorded
   missileEnd(id) {
-    for (let i = this.frames.length - 1; i >= 0; i--) { const m = this.frames[i].m; for (let j = 0; j < m.length; j += 6) if (m[j] === id) return this.frames[i].t; }
+    for (let i = this.frames.length - 1; i >= 0; i--) { const m = this.frames[i].m; for (let j = 0; j < m.length; j += MS) if (m[j] === id) return this.frames[i].t; }
     return 0;
   }
   // The missile that scored a kill: an enemy missile that was close to the victim just before it
@@ -42,7 +59,7 @@ export class Recorder {
     let best = null, bd = 400;
     for (let i = this.index(ev.t); i >= 0 && this.frames[i].t >= ev.t - 1.2; i--) {
       const m = this.frames[i].m;
-      for (let j = 0; j < m.length; j += 6) {
+      for (let j = 0; j < m.length; j += MS) {
         if (V && m[j + 4] === V.side) continue;
         const d = Math.hypot(m[j + 1] - ev.at[0], m[j + 2] - ev.at[2], m[j + 3] - ev.at[1]);
         if (d < bd && this.missileEnd(m[j]) <= ev.t + 0.5) { bd = d; best = m[j]; }
@@ -66,18 +83,20 @@ export class Recorder {
       if (!pl.alive) continue;
       if (!this.ents[e.id]) this.reg(e);
       const q = pl.quat;
-      p.push(e.id, Math.round(pl.pos.x * 10) / 10, Math.round(pl.pos.y * 10) / 10, Math.round(pl.pos.z * 10) / 10, +q.x.toFixed(4), +q.y.toFixed(4), +q.z.toFixed(4), +q.w.toFixed(4));
+      const v = pl.vel || _vb.set(0, 0, 0);
+      p.push(e.id, r1(pl.pos.x), r1(pl.pos.y), r1(pl.pos.z), +q.x.toFixed(4), +q.y.toFixed(4), +q.z.toFixed(4), +q.w.toFixed(4), r1(v.x), r1(v.y), r1(v.z));
     }
     const m = [];
     for (const x of missiles) {
       const id = x.src ? x.src.id : x.id;
       if (id == null || !x.pos) continue;
-      m.push(id, Math.round(x.pos.x), Math.round(x.pos.y), Math.round(x.pos.z), x.owner ? x.owner.side : -1, x.burning === false ? 0 : 1);
+      const v = x.vel || _va.set(0, 0, 0);
+      m.push(id, r1(x.pos.x), r1(x.pos.y), r1(x.pos.z), x.owner ? x.owner.side : -1, x.burning === false ? 0 : 1, r1(v.x), r1(v.y), r1(v.z));
       if (!this.mi[id]) {
         // who fired it, at whom, and what it is: for the missile cam
         const key = x.src && x.src.key ? x.src.key : x.key, o = x.owner, tg = x.target;
         const eid = (q) => (q ? (q.ent ? q.ent.id : q.unit ? q.id : null) : null);
-        this.mi[id] = { name: key && WEAPONS[key] ? WEAPONS[key].name : 'Missile', by: eid(o), tgt: eid(tg), t0: this.t };
+        this.mi[id] = { key, name: key && WEAPONS[key] ? WEAPONS[key].name : 'Missile', by: eid(o), tgt: eid(tg), t0: this.t };
       }
     }
     let u = '';
@@ -98,35 +117,44 @@ export class Recorder {
     return lo;
   }
   // Interpolated state at time t: jets (id -> {pos, quat, vel}), missiles and which units are alive.
+  // Positions follow a Hermite curve through the recorded positions and velocities, so a turning jet
+  // or a missile pulling lead moves along a smooth arc rather than jinking at every sample.
   at(t) {
     const i = this.index(t), F = this.frames;
     const out = { jets: new Map(), missiles: [], units: '', up: [] };
     if (i < 0) return out;
     const A = F[i], B = F[Math.min(i + 1, F.length - 1)];
     const k = B.t > A.t ? Math.max(0, Math.min(1, (t - A.t) / (B.t - A.t))) : 0, span = Math.max(1e-3, B.t - A.t);
+    const dt = Math.max(0, t - A.t);
     const bIdx = new Map();
-    for (let j = 0; j < B.p.length; j += 8) bIdx.set(B.p[j], j);
-    for (let j = 0; j < A.p.length; j += 8) {
+    for (let j = 0; j < B.p.length; j += PS) bIdx.set(B.p[j], j);
+    for (let j = 0; j < A.p.length; j += PS) {
       const id = A.p[j], jb = bIdx.get(id);
       const pos = new THREE.Vector3(A.p[j + 1], A.p[j + 2], A.p[j + 3]);
       _qa.set(A.p[j + 4], A.p[j + 5], A.p[j + 6], A.p[j + 7]);
-      const vel = new THREE.Vector3();
+      _va.set(A.p[j + 8], A.p[j + 9], A.p[j + 10]);
+      const vel = new THREE.Vector3().copy(_va);
       if (jb != null && B !== A) {
-        const pb = new THREE.Vector3(B.p[jb + 1], B.p[jb + 2], B.p[jb + 3]);
-        vel.subVectors(pb, pos).divideScalar(span);
-        pos.lerp(pb, k);
+        _pb.set(B.p[jb + 1], B.p[jb + 2], B.p[jb + 3]); _vb.set(B.p[jb + 8], B.p[jb + 9], B.p[jb + 10]);
+        hermite(pos, _va, _pb, _vb, span, k, pos, vel);
         _qb.set(B.p[jb + 4], B.p[jb + 5], B.p[jb + 6], B.p[jb + 7]);
         _qa.slerp(_qb, k);
       } else if (jb == null && k > 0.5 && B !== A) continue;      // gone by the next sample
+      else pos.addScaledVector(_va, dt);
       out.jets.set(id, { pos, quat: _qa.clone(), vel });
     }
     const mb = new Map();
-    for (let j = 0; j < B.m.length; j += 6) mb.set(B.m[j], j);
-    for (let j = 0; j < A.m.length; j += 6) {
+    for (let j = 0; j < B.m.length; j += MS) mb.set(B.m[j], j);
+    for (let j = 0; j < A.m.length; j += MS) {
       const jb = mb.get(A.m[j]);
-      const pos = new THREE.Vector3(A.m[j + 1], A.m[j + 2], A.m[j + 3]), vel = new THREE.Vector3();
-      if (jb != null && B !== A) { const pb = new THREE.Vector3(B.m[jb + 1], B.m[jb + 2], B.m[jb + 3]); vel.subVectors(pb, pos).divideScalar(span); pos.lerp(pb, k); }
-      else if (k > 0.5) continue;
+      const pos = new THREE.Vector3(A.m[j + 1], A.m[j + 2], A.m[j + 3]);
+      _va.set(A.m[j + 6], A.m[j + 7], A.m[j + 8]);
+      const vel = new THREE.Vector3().copy(_va);
+      if (jb != null && B !== A) {
+        _pb.set(B.m[jb + 1], B.m[jb + 2], B.m[jb + 3]); _vb.set(B.m[jb + 6], B.m[jb + 7], B.m[jb + 8]);
+        hermite(pos, _va, _pb, _vb, span, k, pos, vel);
+      } else if (k > 0.5) continue;
+      else pos.addScaledVector(_va, dt);                          // its last moments: carry on along its path
       out.missiles.push({ id: A.m[j], pos, vel, side: A.m[j + 4], burning: !!A.m[j + 5] });
     }
     out.units = (k > 0.5 ? B : A).u;
@@ -149,7 +177,7 @@ export function drawAar(canvas, rec, t, opts = {}) {
   if (!rec.view) {
     let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
     const grow = (x, z) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); };
-    for (const f of rec.frames) for (let j = 0; j < f.p.length; j += 8) grow(f.p[j + 1], f.p[j + 3]);
+    for (const f of rec.frames) for (let j = 0; j < f.p.length; j += PS) grow(f.p[j + 1], f.p[j + 3]);
     for (const u of rec.units) grow(u.x, u.z);
     for (const g of S.gates || []) grow(g[0], g[2]);
     const half = Math.max(4000, (Math.max(x1 - x0, z1 - z0) / 2) * 1.12);
@@ -175,7 +203,7 @@ export function drawAar(canvas, rec, t, opts = {}) {
   for (const m of S.markers || []) { const [x, y] = px(m.x, m.z); ctx.fillStyle = '#ffe08a'; ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.fill(); label(m.label, x, y - 7, '#ffe08a'); }
   // tracks
   const tracks = {};
-  for (const fr of rec.frames) for (let j = 0; j < fr.p.length; j += 8) (tracks[fr.p[j]] || (tracks[fr.p[j]] = [])).push([fr.t, fr.p[j + 1], fr.p[j + 3]]);
+  for (const fr of rec.frames) for (let j = 0; j < fr.p.length; j += PS) (tracks[fr.p[j]] || (tracks[fr.p[j]] = [])).push([fr.t, fr.p[j + 1], fr.p[j + 3]]);
   for (const id of Object.keys(tracks)) {
     const E = rec.ents[id], tr = tracks[id];
     if (!E) continue;

@@ -381,6 +381,32 @@ const SKY_FRAG = `uniform vec3 sunDir; uniform vec3 horizon; uniform vec3 zenith
     #include <colorspace_fragment>
   }`;
 
+// ------------------------------------------------------------------ reflections
+// A blurred picture of the sky for shiny surfaces (canopies, paint, missiles) to reflect: zenith
+// overhead, the horizon colour round the sides, the ground below and a glow around the sun.
+const ENV_VERT = `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const ENV_FRAG = `varying vec3 vDir; uniform vec3 uZen, uHor, uGnd, uSun, uSunDir;
+void main(){
+  vec3 d = normalize(vDir);
+  vec3 c = d.y > 0.0 ? mix(uHor, uZen, pow(d.y, 0.6)) : mix(uHor, uGnd, smoothstep(0.0, 0.12, -d.y));
+  float s = max(dot(d, uSunDir), 0.0);
+  c += uSun * (pow(s, 64.0) * 6.0 + pow(s, 6.0) * 0.35);
+  gl_FragColor = vec4(c, 1.0);
+}`;
+export function makeSkyEnv(renderer, o) {
+  const sc = new THREE.Scene();
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, vertexShader: ENV_VERT, fragmentShader: ENV_FRAG,
+    uniforms: { uZen: { value: new THREE.Color(o.zenith) }, uHor: { value: new THREE.Color(o.horizon) }, uGnd: { value: new THREE.Color(o.ground) }, uSun: { value: new THREE.Color(o.sun) }, uSunDir: { value: o.sunDir.clone().normalize() } },
+  });
+  const geo = new THREE.SphereGeometry(10, 32, 16);
+  sc.add(new THREE.Mesh(geo, mat));
+  const pm = new THREE.PMREMGenerator(renderer);
+  const rt = pm.fromScene(sc, 0.02, 0.1, 100);
+  pm.dispose(); geo.dispose(); mat.dispose();
+  return rt.texture;
+}
+
 // ------------------------------------------------------------------ world
 export class World {
   constructor(scene) {
@@ -608,6 +634,18 @@ export class World {
     visRangeM = Math.min(Wt.vis, T.moon ? 4000 : T.el < 10 ? 7000 : 99999);
     if (changedWeather) this.buildClouds(); else this.applyCloudTint();
     this.lightK = T.moon ? 0.35 : Math.min(1, 0.5 + T.el / 30);
+    // what shiny surfaces reflect: the sky as it is now (baked by bakeEnv)
+    const lk = T.moon ? 0.25 : Math.min(1, 0.35 + T.el / 25) * (1 - Wt.grey * 0.35);
+    this.envSpec = { zenith: zenith.clone().multiplyScalar(lk * 1.1), horizon: horizon.clone().multiplyScalar(lk), ground: new THREE.Color(T.gnd).lerp(horizon, 0.5).multiplyScalar(lk * 0.95), sun: new THREE.Color(T.sun).multiplyScalar((T.moon ? 0.15 : 1) * (1 - Wt.grey * 0.85)), sunDir: SUN_DIR.clone() };
+    this.envDirty = true;
+  }
+  // Bake the sky reflection after a change of time or weather (needs the renderer).
+  bakeEnv(renderer) {
+    if (!this.envDirty || !renderer || !renderer.isWebGLRenderer) return;
+    this.envDirty = false;
+    const old = this.scene.environment;
+    try { this.scene.environment = makeSkyEnv(renderer, this.envSpec); } catch (err) { console.warn('sky reflection', err); }
+    if (old && old !== this.scene.environment) old.dispose();
   }
 
   update(camera, dt = 0.016) {

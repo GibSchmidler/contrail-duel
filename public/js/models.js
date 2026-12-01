@@ -19,19 +19,10 @@ function panelXZ(pts, t) {
   g.rotateX(PI / 2); g.translate(0, t / 2, 0);
   return g;
 }
-// Vertical panel from a [z, y] profile, thickness t, centred on x = 0.
-function panelZY(pts, t) {
-  const s = new THREE.Shape(); s.moveTo(pts[0][0], pts[0][1]);
-  for (let i = 1; i < pts.length; i++) s.lineTo(pts[i][0], pts[i][1]);
-  s.closePath();
-  const g = new THREE.ExtrudeGeometry(s, { depth: t, bevelEnabled: false });
-  g.rotateY(-PI / 2); g.translate(t / 2, 0, 0);
-  return g;
-}
 function lathe(prof, segs, sx, sy, y = 0) {
   const g = new THREE.LatheGeometry(prof.map(([r, z]) => new THREE.Vector2(Math.max(r, 0.001), z)), segs);
   g.rotateX(PI / 2); g.scale(sx, sy, 1); g.translate(0, y, 0);
-  return g;
+  return orient(g);
 }
 // Eight-corner block: front face (tl, tr, br, bl) and back face (tl, tr, br, bl).
 function block(f, b) {
@@ -44,7 +35,91 @@ function block(f, b) {
   g.computeVertexNormals();
   return g;
 }
-const mirrorX = (g) => g.clone().scale(-1, 1, 1);
+// Make every triangle's winding agree with its vertex normals, so smooth-shaded double-sided
+// surfaces light correctly from outside (mirroring a mesh flips its winding).
+const _oa = new THREE.Vector3(), _ob = new THREE.Vector3(), _oc = new THREE.Vector3(), _on = new THREE.Vector3();
+function orient(g) {
+  const P = g.attributes.position, N = g.attributes.normal;
+  if (!N) return g;
+  const I = g.index, n = I ? I.count : P.count;
+  const at = (i) => (I ? I.getX(i) : i);
+  const swap = (i, j) => {
+    if (I) { const a = I.getX(i); I.setX(i, I.getX(j)); I.setX(j, a); return; }
+    for (const A of Object.values(g.attributes)) for (let c = 0; c < A.itemSize; c++) {
+      const k1 = i * A.itemSize + c, k2 = j * A.itemSize + c, t = A.array[k1]; A.array[k1] = A.array[k2]; A.array[k2] = t;
+    }
+  };
+  for (let t = 0; t + 2 < n; t += 3) {
+    const a = at(t), b = at(t + 1), c = at(t + 2);
+    _oa.fromBufferAttribute(P, a); _ob.fromBufferAttribute(P, b).sub(_oa); _oc.fromBufferAttribute(P, c).sub(_oa);
+    _ob.cross(_oc);
+    _on.fromBufferAttribute(N, a); _oa.fromBufferAttribute(N, b); _on.add(_oa); _oa.fromBufferAttribute(N, c); _on.add(_oa);
+    if (_ob.dot(_on) < 0) swap(t + 1, t + 2);
+  }
+  if (I) I.needsUpdate = true; else for (const A of Object.values(g.attributes)) A.needsUpdate = true;
+  return g;
+}
+const mirrorX = (g) => orient(g.clone().scale(-1, 1, 1));
+// Round off a lathe profile [[r, z]...]: extra points on a Catmull-Rom curve through the radii
+// (z stays linear so the outline can't fold back on itself).
+function smoothProf(prof, sub = 3) {
+  const out = [];
+  for (let i = 0; i < prof.length - 1; i++) {
+    const r0 = prof[Math.max(0, i - 1)][0], [r1, z1] = prof[i], [r2, z2] = prof[i + 1], r3 = prof[Math.min(prof.length - 1, i + 2)][0];
+    for (let k = 0; k < sub; k++) {
+      const t = k / sub, t2 = t * t, t3 = t2 * t;
+      const r = 0.5 * (2 * r1 + (r2 - r0) * t + (2 * r0 - 5 * r1 + 4 * r2 - r3) * t2 + (3 * r1 - r0 - 3 * r2 + r3) * t3);
+      out.push([Math.max(i === 0 && k === 0 ? r1 : 0.002, r), z1 + (z2 - z1) * t]);
+    }
+  }
+  out.push(prof[prof.length - 1]);
+  return out;
+}
+// Airfoil thickness along the chord (v = 0 leading edge, 1 trailing edge): round nose, thickest
+// a third of the way back, sharp trailing edge. Peaks at 1.
+const foilShape = (v) => 2.6 * Math.sqrt(Math.max(0, v)) * (1 - v);
+// Local thickness of a surface at span station x: thinner toward the tip, like a real wing.
+function foilT(pts, t, x) {
+  const xs = pts.map((p) => p[0]), x0 = Math.min(...xs), x1 = Math.max(...xs), e = (x1 - x0) * 1e-3;
+  const [a0, b0] = chordAt(pts, x0 + e), [a, b] = chordAt(pts, Math.min(x1 - e, Math.max(x0 + e, x)));
+  return t * Math.max(0.35, Math.min(1, (b - a) / Math.max(1e-3, b0 - a0)));
+}
+// A lifting surface from a polygon [[span, chord]...]: span along x, chord along z, thickness t
+// along y (centred on y = 0), with an airfoil section, thin edges and closed root and tip.
+function foil(pts, t, nu = 5, nv = 7) {
+  const xs = pts.map((p) => p[0]), x0 = Math.min(...xs), x1 = Math.max(...xs), e = (x1 - x0) * 1e-3;
+  const pos = [], idx = [];
+  const row = (top) => {
+    const base = pos.length / 3;
+    for (let i = 0; i <= nu; i++) {
+      const x = x0 + e + (x1 - x0 - 2 * e) * (i / nu);
+      const [za, zb] = chordAt(pts, x), tl = foilT(pts, t, x) / 2;
+      for (let j = 0; j <= nv; j++) {
+        const v = j / nv, vv = v * v * (3 - 2 * v) * 0.6 + v * 0.4;          // bunch points at the edges
+        pos.push(x, (top ? 1 : -1) * tl * foilShape(vv), za + (zb - za) * vv);
+      }
+    }
+    return base;
+  };
+  const T = row(true), B = row(false), W = nv + 1;
+  for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
+    const a = i * W + j, b = a + W, c = b + 1, d = a + 1;
+    idx.push(T + a, T + d, T + b, T + b, T + d, T + c);
+    idx.push(B + a, B + b, B + d, B + b, B + c, B + d);
+  }
+  for (const i of [0, nu]) for (let j = 0; j < nv; j++) {      // root and tip caps
+    const a = i * W + j, d = a + 1;
+    if (i === 0) idx.push(T + a, B + a, T + d, T + d, B + a, B + d);
+    else idx.push(T + a, T + d, B + a, T + d, B + d, B + a);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+// Vertical version: a [[z, y]...] fin profile, thickness along x.
+function foilZY(pts, t) { const g = foil(pts.map(([z, y]) => [y, z]), t, 4, 6); g.rotateZ(PI / 2); return g; }
 // z range of a polygon [[x, z]...] cut at x = xs (for placing decals on wings)
 function chordAt(pts, xs) {
   let zmin = 1e9, zmax = -1e9;
@@ -60,9 +135,9 @@ function chordAt(pts, xs) {
 // ---------------- camouflage shader ----------------
 // Paint is computed from the body-space position, so the pattern stays put when a wreck
 // tears the airframe into pieces. uScorch blackens it for burnt wreckage.
-function paintMaterial(p, scorch = 0) {
-  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, metalness: p.metal ?? 0.3, flatShading: true, side: THREE.DoubleSide });
-  const U = {
+function paintMaterial(p, scorch = 0, smooth = false, U = null) {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, metalness: p.metal ?? 0.25, flatShading: !smooth, side: THREE.DoubleSide, envMapIntensity: 0.85 });
+  U = U || {
     uTop: { value: new THREE.Color(p.top) }, uBelly: { value: new THREE.Color(p.belly) },
     uPatch: { value: new THREE.Color(p.patch ?? p.top) }, uPatch2: { value: new THREE.Color(p.patch2 ?? p.patch ?? p.top) },
     uPattern: { value: p.pattern || 0 }, uScale: { value: p.scale || 0.2 }, uScorch: { value: scorch },
@@ -80,11 +155,15 @@ uniform vec3 uTop, uBelly, uPatch, uPatch2; uniform float uPattern, uScale, uSco
 float h3(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
 float vn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(mix(h3(i), h3(i + vec3(1,0,0)), f.x), mix(h3(i + vec3(0,1,0)), h3(i + vec3(1,1,0)), f.x), f.y),
-             mix(mix(h3(i + vec3(0,0,1)), h3(i + vec3(1,0,1)), f.x), mix(h3(i + vec3(0,1,1)), h3(i + vec3(1,1,1)), f.x), f.y), f.z); }`)
+             mix(mix(h3(i + vec3(0,0,1)), h3(i + vec3(1,0,1)), f.x), mix(h3(i + vec3(0,1,1)), h3(i + vec3(1,1,1)), f.x), f.y), f.z); }
+// thin dark seam every 'step' metres along one body axis, faded out where it would shimmer
+float seam(float c, float step){ float d = abs(fract(c / step + 0.5) - 0.5) * step; float w = max(fwidth(c), 1e-4);
+  return (1.0 - smoothstep(0.012, 0.012 + w * 1.5, d)) * (1.0 - smoothstep(0.03, 0.09, w)); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
 {
   vec3 bp = vec3(abs(vBody.x), vBody.y, vBody.z); // symmetric left/right like real schemes
-  float topness = smoothstep(-0.3, 0.25, vBodyN.y);
+  vec3 bn = normalize(vBodyN);
+  float topness = smoothstep(-0.3, 0.25, bn.y);
   vec3 col = mix(uBelly, uTop, topness);
   if (uPattern > 0.5 && uPattern < 1.5) {
     float n = vn(bp * uScale + 3.1) * 0.65 + vn(bp * uScale * 2.3 + 9.7) * 0.35;
@@ -98,13 +177,24 @@ float vn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     float n = vn(floor(bp * uScale * 5.0) / 5.0 * 3.0);
     col = mix(col, uPatch, step(0.56, n));
   }
+  // panels: each a slightly different shade, with fine seams between them and a little grime
+  vec3 cell = floor(vec3(bp.x / 1.35, bp.y / 1.1, bp.z / 1.7));
+  col *= 0.965 + h3(cell + 0.37) * 0.07;
+  float ln = max(seam(vBody.z, 1.7), seam(bp.x, 1.35) * step(0.6, abs(bn.y)));
+  col *= 1.0 - 0.22 * ln;
+  col *= 0.93 + 0.07 * vn(bp * 2.7 + 1.3);
   float sn = vn(bp * 1.4 + 7.0);
   col = mix(col, vec3(0.055, 0.05, 0.045), clamp(uScorch * (0.55 + sn * 0.6), 0.0, 1.0));
   diffuseColor.rgb = col;
 }`);
   };
-  m.customProgramCacheKey = () => 'camo';
+  m.customProgramCacheKey = () => (smooth ? 'camoS' : 'camo');
   return m;
+}
+// Paint for one jet: faceted for flat panels and blocks, smooth for the fuselage and wings.
+function paintSet(p, scorch = 0) {
+  const flat = paintMaterial(p, scorch, false);
+  return { flat, smooth: paintMaterial(p, scorch, true, flat.userData.uniforms) };
 }
 
 // ---------------- markings ----------------
@@ -266,50 +356,97 @@ const MSL = {
   mistral: { len: 1.8, r: 0.045, tail: [0.08, 0.12], canard: [0.04, 0.06], nose: 0x2a2a2a, body: 0xd0d0ca },
 };
 const _mslMat = new Map();
-const mslMat = (hex) => { if (!_mslMat.has(hex)) _mslMat.set(hex, new THREE.MeshStandardMaterial({ color: hex, roughness: 0.5, metalness: 0.2 })); return _mslMat.get(hex); };
+const mslMat = (hex, o = {}) => {
+  const k = hex + JSON.stringify(o);
+  if (!_mslMat.has(k)) _mslMat.set(k, new THREE.MeshStandardMaterial({ color: hex, roughness: 0.42, metalness: 0.15, envMapIntensity: 0.6, ...o }));
+  return _mslMat.get(k);
+};
+const _mslCache = new Map();
+// One shared model per weapon type; each call returns a copy that shares its geometry.
 export function buildMissileMesh(key = 'aim9x') {
-  const d = MSL[key] || MSL.aim9x;
+  if (!MSL[key]) key = 'aim9x';
+  if (!_mslCache.has(key)) _mslCache.set(key, makeMissile(MSL[key]));
+  return _mslCache.get(key).clone();
+}
+// A swept, clipped-delta fin [span, chord] for a body of radius R; trailing edge at z = zt.
+function finGeo(span, chord, R, zt, thick) {
+  const g = foil([[0, zt - chord], [span, zt - chord * 0.42], [span, zt - chord * 0.08], [0, zt]], thick, 1, 4);
+  g.translate(R * 0.96, 0, 0);
+  return g;
+}
+function makeMissile(d) {
   const g = new THREE.Group();
-  const white = mslMat(d.body || 0xe6e6e2), nose = mslMat(d.nose), band = mslMat(0xd8b400);
-  const R = d.r * 1.7, L = d.len; // slightly oversized so they read at a distance
-  const body = new THREE.CylinderGeometry(R, R, L, 8); body.rotateX(PI / 2);
-  g.add(new THREE.Mesh(body, white));
+  const white = mslMat(d.body || 0xe6e6e2), nose = mslMat(d.nose, { roughness: 0.25 }), band = mslMat(0xd8b400), brown = mslMat(0x8a5a2c), dark = mslMat(0x2a2b2c, { metalness: 0.6 });
+  const R = d.r * 1.6, L = d.len, h = L / 2;   // slightly oversized so they read at a distance
+  const add = (geo, m) => { g.add(new THREE.Mesh(geo, m)); };
+  const ring = (r, w, z, m) => { const b = new THREE.CylinderGeometry(r, r, w, 16, 1, true); b.rotateX(PI / 2); b.translate(0, 0, z); add(b, m); };
   if (d.pod) {
-    // rocket pod: a blunt tube with a ring of rocket noses at the front
-    const front = new THREE.CylinderGeometry(R * 0.92, R * 0.92, 0.06, 10); front.rotateX(PI / 2); front.translate(0, 0, -L / 2 - 0.03);
-    g.add(new THREE.Mesh(front, mslMat(0x1c1d1e)));
-    const fair = new THREE.ConeGeometry(R, 0.4, 10); fair.rotateX(PI / 2); fair.translate(0, 0, L / 2 + 0.2);
-    g.add(new THREE.Mesh(fair, white));
+    // rocket pod: a tube with a rounded tail fairing and a ring of rocket tubes in the face
+    add(lathe(smoothProf([[R * 0.97, -h], [R, -h + 0.08], [R, h - 0.3], [R * 0.75, h], [R * 0.2, h + 0.28], [0.001, h + 0.32]]), 16, 1, 1), white);
+    const face = new THREE.CircleGeometry(R * 0.97, 18); face.rotateY(PI); face.translate(0, 0, -h); add(face, mslMat(0x1c1d1e));
+    const tube = new THREE.CylinderGeometry(R * 0.2, R * 0.2, 0.08, 8); tube.rotateX(PI / 2);
+    const tips = [[0, 0]]; for (let i = 0; i < 6; i++) tips.push([Math.cos(i * PI / 3) * R * 0.6, Math.sin(i * PI / 3) * R * 0.6]);
+    for (const [x, y] of tips) { const t = tube.clone(); t.translate(x, y, -h + 0.01); add(t, mslMat(0x3c3e40)); }
+    ring(R * 1.01, 0.1, -h + 0.25, dark); ring(R * 1.01, 0.1, h - 0.45, dark);
     return g;
   }
-  const cl = d.bomb ? R * 3.2 : d.r > 0.09 ? 0.6 : 0.34;
-  const cone = d.bomb ? new THREE.SphereGeometry(R, 10, 8, 0, PI * 2, 0, PI / 2) : new THREE.ConeGeometry(R, cl, 8);
-  if (d.bomb) { cone.scale(1, 2.4, 1); cone.rotateX(-PI / 2); cone.translate(0, 0, -L / 2); }
-  else { cone.rotateX(-PI / 2); cone.translate(0, 0, -L / 2 - cl / 2); }
-  g.add(new THREE.Mesh(cone, nose));
-  const bandG = new THREE.CylinderGeometry(R * 1.02, R * 1.02, 0.08, 8); bandG.rotateX(PI / 2); bandG.translate(0, 0, -L * (d.bomb ? 0.3 : 0.18));
-  g.add(new THREE.Mesh(bandG, band));
-  if (d.bomb) { const tc = new THREE.ConeGeometry(R, R * 3, 8); tc.rotateX(PI / 2); tc.translate(0, 0, L / 2 + R * 1.5); g.add(new THREE.Mesh(tc, white)); }
-  const fins = (span, chord, z, thick = 0.02) => {
+  if (d.bomb) {
+    // low-drag bomb: long ogive nose, parallel body, tapering tail cone; guided ones get a seeker
+    const nl = R * (d.canard ? 2.2 : 3.0);
+    const prof = d.canard
+      ? [[0.001, -h - 0.25], [R * 0.45, -h - 0.22], [R * 0.55, -h], [R * 0.85, -h + nl * 0.5], [R, -h + nl], [R, h - L * 0.3], [R * 0.55, h]]
+      : [[0.001, -h], [R * 0.5, -h + nl * 0.25], [R * 0.85, -h + nl * 0.6], [R, -h + nl], [R, h - L * 0.3], [R * 0.55, h]];
+    add(lathe(smoothProf(prof), 16, 1, 1), white);
+    if (d.canard) { const sk = new THREE.SphereGeometry(R * 0.45, 12, 8); sk.translate(0, 0, -h - 0.22); add(sk, nose); }
+    ring(R * 1.01, 0.07, -h + nl + 0.05, band);
     for (let i = 0; i < 4; i++) {
-      const f = new THREE.BoxGeometry(thick, span, chord); f.translate(0, R + span / 2, z);
-      const m = new THREE.Mesh(f, white); m.rotation.z = (i * PI) / 2 + PI / 4; g.add(m);
+      const f = finGeo(d.tail[0], d.tail[1], R * 0.6, h, 0.02); f.rotateZ(i * PI / 2 + PI / 4); add(f, white);
+      if (d.canard) { const c = finGeo(d.canard[0], d.canard[1], R * 0.55, -h + 0.1, 0.02); c.rotateZ(i * PI / 2 + PI / 4); add(c, white); }
+      if (d.mid) { const m = finGeo(d.mid[0], d.mid[1], R, 0.3, 0.025); m.rotateZ(i * PI / 2 + PI / 4); add(m, white); }
     }
+    return g;
+  }
+  // missile: ogive nose (radome or seeker window), body with warhead and motor bands, boat-tail and nozzle
+  const nl = d.r > 0.09 ? Math.min(0.75, L * 0.17) : Math.min(0.45, L * 0.14);
+  const ir = !d.intakes && d.nose < 0x808080;  // dark nose: an IR seeker dome
+  const noseProf = ir
+    ? [[0.001, -h - 0.02], [R * 0.55, -h], [R * 0.85, -h + nl * 0.35], [R, -h + nl]]
+    : [[0.001, -h - nl * 0.04], [R * 0.32, -h + nl * 0.1], [R * 0.62, -h + nl * 0.32], [R * 0.86, -h + nl * 0.62], [R, -h + nl]];
+  add(lathe(smoothProf(noseProf), 16, 1, 1), nose);
+  add(lathe([[R, -h + nl], [R, h - 0.12], [R * 0.86, h]], 16, 1, 1), white);
+  const nz = new THREE.CylinderGeometry(R * 0.7, R * 0.6, 0.1, 12, 1, true); nz.rotateX(PI / 2); nz.translate(0, 0, h + 0.04); add(nz, dark);
+  const nd = new THREE.CircleGeometry(R * 0.6, 12); nd.translate(0, 0, h + 0.02); add(nd, mslMat(0x101010));
+  ring(R * 1.012, 0.06, -h + nl + L * 0.12, band);
+  ring(R * 1.012, 0.05, -h + nl + L * 0.32, brown);
+  const fins = (span, chord, zt, thick = 0.016) => {
+    for (let i = 0; i < 4; i++) { const f = finGeo(span, chord, R, zt, thick); f.rotateZ(i * PI / 2 + PI / 4); add(f, white); }
   };
-  if (d.tail) fins(d.tail[0], d.tail[1], L / 2 - d.tail[1] / 2);
-  if (d.lattice) fins(d.lattice[0], d.lattice[1], L / 2 - 0.12, 0.09);
-  if (d.mid) fins(d.mid[0], d.mid[1], -0.15);
-  if (d.canard) fins(d.canard[0], d.canard[1], -L / 2 + 0.35);
-  if (d.intakes) for (const s of [-1, 1]) { const b = new THREE.BoxGeometry(0.1, 0.12, 0.9); b.translate(s * (R + 0.04), -R * 0.4, 0.4); g.add(new THREE.Mesh(b, white)); }
+  if (d.tail) fins(d.tail[0], d.tail[1], h - 0.02);
+  if (d.lattice) {
+    // grid fins: a short frame on each tail station
+    for (let i = 0; i < 4; i++) {
+      const fr = new THREE.BoxGeometry(d.lattice[0], 0.05, d.lattice[1]); fr.translate(R + d.lattice[0] / 2, 0, h - 0.1);
+      const fr2 = new THREE.BoxGeometry(0.04, 0.22, d.lattice[1]); fr2.translate(R + d.lattice[0], 0, h - 0.1);
+      fr.rotateZ(i * PI / 2 + PI / 4); fr2.rotateZ(i * PI / 2 + PI / 4); add(fr, white); add(fr2, white);
+    }
+  }
+  if (d.mid) fins(d.mid[0], d.mid[1], d.mid[1] * 0.45, 0.018);
+  if (d.canard) fins(d.canard[0], d.canard[1], -h + nl + d.canard[1] + 0.05, 0.014);
+  if (d.intakes) for (const sd of [-1, 1]) {
+    const b = lathe(smoothProf([[0.06, -0.45], [0.08, -0.3], [0.08, 0.3], [0.04, 0.55]]), 10, 1, 1);
+    b.translate(sd * (R + 0.05), -R * 0.45, 0.35); add(b, white);
+    const m = new THREE.CircleGeometry(0.06, 10); m.rotateY(PI); m.translate(sd * (R + 0.05), -R * 0.45, -0.08); add(m, mslMat(0x101010));
+  }
   return g;
 }
 
 // ---------------- jets ----------------
 const _glass = {
-  smoke: new THREE.MeshStandardMaterial({ color: 0x3a5068, roughness: 0.12, metalness: 0.35 }),
-  gold: new THREE.MeshStandardMaterial({ color: 0x8c7a44, roughness: 0.15, metalness: 0.55 }),
+  smoke: new THREE.MeshStandardMaterial({ color: 0x2a3d52, roughness: 0.06, metalness: 0.85, envMapIntensity: 1.3 }),
+  gold: new THREE.MeshStandardMaterial({ color: 0xa88f4e, roughness: 0.08, metalness: 0.95, envMapIntensity: 1.2 }),
 };
 const _dark = new THREE.MeshStandardMaterial({ color: 0x232527, roughness: 0.5, metalness: 0.7, flatShading: true, side: THREE.DoubleSide });
+const _petal = new THREE.MeshStandardMaterial({ color: 0x5c5853, roughness: 0.42, metalness: 0.85, flatShading: true, side: THREE.DoubleSide });
 const _mouth = new THREE.MeshBasicMaterial({ color: 0x0a0b0c, side: THREE.DoubleSide });
 const _burnt = new THREE.MeshStandardMaterial({ color: 0x6b5d50, roughness: 0.45, metalness: 0.8, flatShading: true, side: THREE.DoubleSide });
 const _frame = new THREE.MeshStandardMaterial({ color: 0x2f3237, roughness: 0.6, metalness: 0.4 });
@@ -320,14 +457,15 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   const M = MODELS[key], T = jetOf(key), P = M.paint;
   const wreck = opts.scorch != null;
   const g = new THREE.Group();
-  const paint = paintMaterial(P, wreck ? opts.scorch : 0);
-  const radome = new THREE.MeshStandardMaterial({ color: P.radome, roughness: 0.55, metalness: 0.2, flatShading: true, side: THREE.DoubleSide });
+  const PS = paintSet(P, wreck ? opts.scorch : 0), paint = PS.flat, paintS = PS.smooth;
+  const F = M.fus, round = F.segs > 8;          // stealth jets keep a faceted, chined fuselage
+  const radome = new THREE.MeshStandardMaterial({ color: P.radome, roughness: 0.45, metalness: 0.15, flatShading: !round, side: THREE.DoubleSide, envMapIntensity: 0.85 });
   if (wreck) radome.color.lerp(new THREE.Color(0x111111), opts.scorch * 0.8);
   const add = (geo, mat, part) => { const m = new THREE.Mesh(geo, mat); m.userData.part = part; g.add(m); return m; };
   const both = (geo, mat, partR, partL) => { add(geo, mat, partR); add(mirrorX(geo), mat, partL || partR); };
 
   // fuselage: radome, forward fuselage and the rest, split where the airframe would tear
-  const F = M.fus, prof = F.prof;
+  const prof = smoothProf(F.prof), segs = round ? 24 : F.segs, fusMat = round ? paintS : paint;
   const sp = F.split;
   const k = prof.findIndex(([, z]) => z > sp);
   const [r0, z0] = prof[k - 1], [r1, z1] = prof[k];
@@ -335,9 +473,9 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   const front = [...prof.slice(0, k), [rs, sp]], back = [[rs, sp], ...prof.slice(k)];
   const radLen = Math.min(2.4, (sp - prof[0][1]) * 0.55);
   const rk = Math.max(1, front.findIndex(([, z]) => z > prof[0][1] + radLen));
-  add(lathe(front.slice(0, rk + 1), F.segs, F.sx, F.sy, F.y || 0), radome, 'nose');
-  add(lathe(front.slice(rk), F.segs, F.sx, F.sy, F.y || 0), paint, 'nose');
-  add(lathe(back, F.segs, F.sx, F.sy, F.y || 0), paint, 'core');
+  add(lathe(front.slice(0, rk + 1), segs, F.sx, F.sy, F.y || 0), radome, 'nose');
+  add(lathe(front.slice(rk), segs, F.sx, F.sy, F.y || 0), fusMat, 'nose');
+  add(lathe(back, segs, F.sx, F.sy, F.y || 0), fusMat, 'core');
   if (wreck) {
     const cap = new THREE.CircleGeometry(rs * 0.92, 10); cap.scale(F.sx, F.sy, 1); cap.translate(0, F.y || 0, sp);
     add(cap, _dark, 'nose'); add(cap.clone().translate(0, 0, 0.02), _dark, 'core');
@@ -345,10 +483,10 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
 
   // flat lifting body between nacelles (Flankers, MiG-29, F-15), LERX, tail stinger
   if (M.body) { const b = M.body; const geo = panelXZ(b.pts, b.t); geo.translate(0, b.y, 0); both(geo, paint, 'core'); }
-  if (M.lerx) { const b = M.lerx; const geo = panelXZ(b.pts, b.t); geo.translate(0, b.y, 0); both(geo, paint, 'core'); }
+  if (M.lerx) { const b = M.lerx; const geo = foil(b.pts, b.t, 3, 6); geo.translate(0, b.y, 0); both(geo, paintS, 'core'); }
   if (M.stinger) {
     const s = M.stinger;
-    add(lathe([[s.r, s.z0], [s.r * 0.95, (s.z0 + s.z1) / 2], [s.r * 0.6, s.z1 - 0.3], [0.05, s.z1]], 10, 1, 1, s.y), paint, 'core');
+    add(lathe(smoothProf([[s.r, s.z0], [s.r * 0.95, (s.z0 + s.z1) / 2], [s.r * 0.6, s.z1 - 0.3], [0.05, s.z1]]), 14, 1, 1, s.y), paintS, 'core');
   }
 
   // intakes and engine nacelles
@@ -402,14 +540,20 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
       const geo = block(fq, bq); geo.translate(n.x, n.y, n.z);
       add(geo, _dark, 'core');
     } else {
-      const geo = new THREE.CylinderGeometry(n.r * (n.type === 'tvc' ? 0.95 : 0.88), n.r, n.len, 14, 1, true); geo.rotateX(PI / 2); geo.translate(n.x, n.y, n.z);
-      add(geo, n.type === 'tvc' ? _burnt : _dark, 'core');
-      if (n.type === 'tvc') { // the movable petal ring
-        const ring = new THREE.CylinderGeometry(n.r * 1.03, n.r * 1.03, 0.25, 14, 1, true); ring.rotateX(PI / 2); ring.translate(n.x, n.y, n.z - n.len * 0.3);
-        add(ring, _dark, 'core');
-      }
+      // engine can, then a ring of overlapping petals ("turkey feathers") that narrows to the exit
+      const can = new THREE.CylinderGeometry(n.r * 1.02, n.r * 1.0, n.len * 0.35, 20, 1, true); can.rotateX(PI / 2); can.translate(n.x, n.y, n.z - n.len * 0.32);
+      add(can, n.type === 'tvc' ? _dark : _burnt, 'core');
+      const pet = new THREE.CylinderGeometry(n.r * 1.0, n.r * (n.type === 'tvc' ? 0.93 : 0.86), n.len * 0.68, 16, 1, true); pet.rotateX(PI / 2); pet.translate(n.x, n.y, n.z + n.len * 0.16);
+      add(pet, n.type === 'tvc' ? _burnt : _petal, 'core');
+      const lip = new THREE.TorusGeometry(n.r * (n.type === 'tvc' ? 0.93 : 0.86), 0.025, 4, 20); lip.translate(n.x, n.y, n.z + n.len / 2);
+      add(lip, _dark, 'core');
+      // inside: a dark liner and the flameholder rings
+      const liner = new THREE.CylinderGeometry(n.r * 0.8, n.r * 0.84, n.len * 0.8, 16, 1, true); liner.rotateX(PI / 2); liner.translate(n.x, n.y, n.z + n.len * 0.05);
+      add(liner, _mouth, 'core');
+      const fh = new THREE.TorusGeometry(n.r * 0.45, 0.03, 4, 16); fh.translate(n.x, n.y, n.z - n.len * 0.2);
+      add(fh, _petal, 'core');
     }
-    const disc = new THREE.CircleGeometry(n.r * 0.8, 12); disc.translate(n.x, n.y, n.z + n.len * 0.3);
+    const disc = new THREE.CircleGeometry(n.r * 0.8, 16); disc.translate(n.x, n.y, n.z - n.len * 0.3);
     add(disc, _mouth, 'core');
     if (!wreck) {
       const fg = new THREE.Group();
@@ -427,7 +571,7 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
 
   // wings, canards, stabilators
   const surface = (S, partR, partL) => {
-    const geo = panelXZ(S.pts, S.t);
+    const geo = foil(S.pts, S.t);
     if (S.dihedral) geo.rotateZ(S.dihedral);
     geo.translate(0, S.y, 0);
     both(geo, paint, partR, partL);
@@ -437,7 +581,8 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   if (M.stab) surface(M.stab, 'stabR', 'stabL');
   if (M.tipPods) {
     const [x, y, z, len, r] = M.tipPods;
-    const pod = new THREE.CylinderGeometry(r, r, len, 8); pod.rotateX(PI / 2); pod.translate(x, y, z);
+    const pod = lathe(smoothProf([[0, z - len / 2 - 0.25], [r * 0.7, z - len / 2], [r, z - len / 2 + 0.4], [r, z + len / 2 - 0.3], [r * 0.6, z + len / 2]]), 12, 1, 1, y);
+    pod.translate(x, 0, 0);
     both(pod, radome, 'wingR', 'wingL');
   }
 
@@ -448,22 +593,25 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   const finDecals = [];
   for (const [side, part] of finParts) {
     const mtx = finMatrix(fs.x, fs.y0, fs.cant, side);
-    const geo = panelZY(fs.pts, fs.t); geo.applyMatrix4(mtx);
-    add(geo, paint, part);
+    const geo = foilZY(fs.pts, fs.t); geo.applyMatrix4(mtx);
+    add(geo, paintS, part);
     finDecals.push({ mtx, part, side });
   }
   if (M.ventral) {
     const v = M.ventral;
     for (const side of [1, -1]) {
-      const geo = panelZY(v.pts, 0.08); geo.applyMatrix4(finMatrix(v.x, v.y0, -v.cant, side));
-      add(geo, paint, 'core');
+      const geo = foilZY(v.pts, 0.08); geo.applyMatrix4(finMatrix(v.x, v.y0, -v.cant, side));
+      add(geo, paintS, 'core');
     }
   }
 
   // canopy, sensors, probe
   const C = M.canopy;
-  const can = new THREE.SphereGeometry(1, 16, 10); can.scale(C.w, C.h, C.len / 2); can.translate(0, C.y, C.z);
+  const can = new THREE.SphereGeometry(1, 24, 14); can.scale(C.w, C.h, C.len / 2); can.translate(0, C.y, C.z);
   const canopy = add(can, _glass[C.glass || 'smoke'], 'canopy');
+  // the sill the canopy sits on
+  const sill = new THREE.TorusGeometry(1, 0.045, 4, 28); sill.rotateX(PI / 2); sill.scale(C.w * 1.0, 1, C.len / 2 * 1.0); sill.translate(0, C.y + 0.03, C.z);
+  add(sill, _frame, 'canopy');
   if (C.framed) {
     const fr = new THREE.TorusGeometry(1, 0.04, 4, 16, PI); fr.scale(C.w * 1.02, C.h * 1.02, 1); fr.translate(0, C.y, C.z - C.len * 0.18);
     add(fr, _frame, 'canopy');
@@ -478,6 +626,7 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   // ---- markings ----
   if (!wreck && typeof document !== 'undefined') {
     const ins = insignia(P.ins);
+    const finPts = fs.pts.map(([z, y]) => [y, z]), finHt = (y) => foilT(finPts, fs.t, y) / 2 + 0.015;
     const decal = (tex, w, h, mtx, part) => {
       const geo = new THREE.PlaneGeometry(w, h); geo.applyMatrix4(mtx);
       const m = new THREE.Mesh(geo, decalMat(tex)); m.userData.part = part; m.renderOrder = 1; g.add(m);
@@ -488,7 +637,8 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
       const [tex, asp] = ins;
       const s = Math.min(1.5, (zb - za) * 0.75) * (asp > 1 ? 0.8 : 1);
       const dih = (W.dihedral || 0) * xs;
-      const yTop = (W.y || 0) + W.t / 2 + 0.03, yBot = (W.y || 0) - W.t / 2 - 0.03;
+      const ht = foilT(W.pts, W.t, xs) / 2 + 0.015;
+      const yTop = (W.y || 0) + ht, yBot = (W.y || 0) - ht;
       const wingDecal = (side, top) => decal(tex, s * asp, s, new THREE.Matrix4().makeTranslation(side * xs, (top ? yTop : yBot) + dih, zc).multiply(new THREE.Matrix4().makeRotationX(top ? -PI / 2 : PI / 2)), side > 0 ? 'wingR' : 'wingL');
       // USA style: top of the left wing and bottom of the right; others both wings
       if (P.ins.startsWith('usa')) { wingDecal(-1, true); wingDecal(1, false); }
@@ -502,7 +652,7 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
         const sz = Math.min(1.3, fs.pts[2][1] * 0.42);
         for (const face of [1, -1]) {
           if (fs.x !== 0 && face !== fd.side) continue; // a pair of fins: outer faces only
-          decal(tex, sz * asp, sz, fd.mtx.clone().multiply(new THREE.Matrix4().makeTranslation(face * (fs.t / 2 + 0.02), yc, zc2 + 0.3)).multiply(new THREE.Matrix4().makeRotationY(face * PI / 2)), fd.part);
+          decal(tex, sz * asp, sz, fd.mtx.clone().multiply(new THREE.Matrix4().makeTranslation(face * finHt(yc), yc, zc2 + 0.3)).multiply(new THREE.Matrix4().makeRotationY(face * PI / 2)), fd.part);
         }
       }
     }
@@ -512,7 +662,7 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
         const zc2 = (fs.pts[1][0] + fs.pts[2][0]) / 2 - 0.4, yc = fs.pts[2][1] * 0.55;
         for (const face of [1, -1]) {
           if (fs.x !== 0 && face !== fd.side) continue;
-          decal(tex, 1.9, 0.72, fd.mtx.clone().multiply(new THREE.Matrix4().makeTranslation(face * (fs.t / 2 + 0.02), yc, zc2)).multiply(new THREE.Matrix4().makeRotationY(face * PI / 2)), fd.part);
+          decal(tex, 1.9, 0.72, fd.mtx.clone().multiply(new THREE.Matrix4().makeTranslation(face * finHt(yc), yc, zc2)).multiply(new THREE.Matrix4().makeRotationY(face * PI / 2)), fd.part);
         }
       }
     }
@@ -564,7 +714,7 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
     },
     dispose() {
       g.traverse((o) => { if (o.geometry && o.userData.part !== 'store') o.geometry.dispose(); });
-      paint.dispose(); radome.dispose(); for (const m of Object.values(flameMats)) m.dispose();
+      paint.dispose(); paintS.dispose(); radome.dispose(); for (const m of Object.values(flameMats)) m.dispose();
     },
   };
 }

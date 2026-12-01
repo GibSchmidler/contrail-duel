@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Aircraft, computeLeadDir, airDensity, damageZone, repair, GEAR_VMAX, FLAP_VMAX, ZONE_NAMES } from './flight.js';
 import { World, groundHeight, ARENA_RADIUS, visRange, lineOfSight, MAP_KEY } from './world.js';
-import { buildJet, addNoseArt } from './models.js';
+import { buildJet, addNoseArt, buildMissileMesh } from './models.js';
 import { Effects } from './effects.js';
 import { Combat } from './weapons.js';
 import { updateRadar, updateIrLock, updateIrst, scanContacts, datalinkPicture, assessThreatsMulti, canSee, radialSpeed, inNotch } from './sensors.js';
@@ -11,7 +11,7 @@ import { impactPoint, stationOf, scanGround, pickGround, releaseCheck, updateAgL
 import { surfaceFn, tryLand, land, deckStep, deckStatus } from './carrier.js';
 import { Mission, Race, defaultLabel } from './mission.js';
 import { Lesson, LESSONS } from './training.js';
-import { Recorder, drawAar, drawBrief } from './recorder.js';
+import { Recorder, drawAar, drawBrief, MS } from './recorder.js';
 import { Profile, renderProfile, MEDAL_BY_ID } from './profile.js';
 import { Campaign, renderCampaign, missionById } from './campaign.js';
 import { sanitizeArt } from './noseart.js';
@@ -1335,7 +1335,7 @@ function frame(now) {
     camera.rotateZ((Math.random() - 0.5) * G.shake * 0.01);
     G.shake *= Math.exp(-dt * 3.5);
   }
-  world.update(camera, dt);
+  world.update(camera, dt); world.bakeEnv(renderer);
   effects.update(simRunning ? sdt : 0);
   wrecks.update(simRunning ? sdt : 0);
   if (inGame) unitView.update(simRunning ? sdt : 0, G.time);
@@ -2021,15 +2021,18 @@ function strikeHud(P, me, fpmPoint) {
 // posed from the recording. Space pauses, Q/E skip 10 s, R/F change speed, N follows the next jet,
 // P frees the camera, Esc returns to the debrief.
 const _rq = new THREE.Quaternion(), _rv = new THREE.Vector3(), _rv2 = new THREE.Vector3();
-const replayMsl = [];
-const _mslGeo = new THREE.CylinderGeometry(0.12, 0.12, 3.6, 6).rotateX(Math.PI / 2), _mslMat = new THREE.MeshBasicMaterial({ color: 0xe8e8e8 });
+// replay missiles: the real model of each weapon, by missile id
+const replayMsl = new Map(), _rfz = new THREE.Vector3(0, 0, -1);
+let replayFrame = 0;
+function clearReplayMissiles() { for (const m of replayMsl.values()) scene.remove(m); replayMsl.clear(); }
 function startReplay(t0 = 0, follow = null, kill = null, msl = null) {
   if (!rec.frames.length) { toast('Nothing was recorded.'); return; }
   effects.clear(); wrecks.clear(); combat.clear();
   const ids = [...rec.at(t0).jets.keys()];
   const ok = (id) => id != null && G.byId[id] && !G.byId[id].unit;
-  G.replay = { t: t0, last: t0, speed: 1, playing: true, follow: ok(follow) ? follow : G.mine ? G.mine.id : ids[0], kill: ok(follow) ? kill : null, end: rec.length, msl, mslLast: null, mslGone: 0 };
+  G.replay = { t: t0, last: t0, speed: 1, playing: true, follow: ok(follow) ? follow : G.mine ? G.mine.id : ids[0], kill: ok(follow) ? kill : null, end: rec.length, msl, mslLast: null, mslDir: null, mslGone: 0 };
   G.freeCam = false; G.specQuat.copy(camera.quaternion);
+  clearReplayMissiles();
   aar.playing = false;
   showScreen(null);
   $('replayBar').classList.add('show');
@@ -2037,7 +2040,7 @@ function startReplay(t0 = 0, follow = null, kill = null, msl = null) {
 function stopReplay() {
   if (!G.replay) return;
   G.replay = null; G.freeCam = false;
-  for (const m of replayMsl) m.visible = false;
+  clearReplayMissiles();
   $('replayBar').classList.remove('show');
   effects.clear();
   if (G.phase === 'matchEnd') showEnd(); else showScreen(null);
@@ -2057,7 +2060,7 @@ function replayNextMissile() {
   if (!ms.length || (ms.length === 1 && ms[0].id === R.msl)) {
     // nothing else in flight: jump to the next launch of a different missile
     const F = rec.frames, i0 = rec.index(R.t), now = new Set(ms.map((m) => m.id));
-    const fresh = (f) => { for (let k = 0; k < f.m.length; k += 6) if (!now.has(f.m[k])) return true; return false; };
+    const fresh = (f) => { for (let k = 0; k < f.m.length; k += MS) if (!now.has(f.m[k])) return true; return false; };
     let j = i0 + 1; while (j < F.length && !fresh(F[j])) j++;
     if (j >= F.length) { flash('NO MORE MISSILES IN THIS RECORDING', 1.6); return; }
     R.t = R.last = F[j].t; effects.clear(); ms = rec.missilesAt(R.t).filter((m) => !now.has(m.id));
@@ -2066,7 +2069,7 @@ function replayNextMissile() {
   }
   ms.sort((a, b) => a.pos.distanceTo(camera.position) - b.pos.distanceTo(camera.position));
   const i = ms.findIndex((m) => m.id === R.msl);
-  R.msl = ms[(i + 1) % ms.length].id; R.mslLast = null; R.mslGone = 0; R.kill = null; G.freeCam = false;
+  R.msl = ms[(i + 1) % ms.length].id; R.mslLast = null; R.mslDir = null; R.mslGone = 0; R.kill = null; G.freeCam = false;
   const by = rec.mi[R.msl] && rec.mi[R.msl].by;
   if (by != null && G.byId[by] && !G.byId[by].unit) R.follow = by;
 }
@@ -2094,14 +2097,17 @@ function replayStep(dt) {
   G.units.forEach((u, i) => { u.alive = st.units[i] !== '0'; });
   for (let j = 0; j < st.up.length; j += 3) { const u = G.units[st.up[j]]; if (u) { u.pos.x = st.up[j + 1]; u.pos.z = st.up[j + 2]; } }
   // missiles: a body plus a smoke trail
-  st.missiles.forEach((m, i) => {
-    let mesh = replayMsl[i];
-    if (!mesh) { mesh = replayMsl[i] = new THREE.Mesh(_mslGeo, _mslMat); scene.add(mesh); }
+  replayFrame++;
+  for (const m of st.missiles) {
+    let mesh = replayMsl.get(m.id);
+    if (!mesh) { const k = rec.mi[m.id] && rec.mi[m.id].key; mesh = buildMissileMesh(WEAPONS[k] && WEAPONS[k].cls === 'rkt' ? 'rocket' : k); scene.add(mesh); replayMsl.set(m.id, mesh); }
+    mesh.userData.frame = replayFrame;
     mesh.visible = true; mesh.position.copy(m.pos);
-    if (m.vel.lengthSq() > 1) mesh.lookAt(_rv.copy(m.pos).add(m.vel));
+    const sp = m.vel.length();
+    if (sp > 1) mesh.quaternion.setFromUnitVectors(_rfz, _rv.copy(m.vel).divideScalar(sp));
     if (R.playing) effects.missileTrail(m.pos, m.vel, m.burning, '', 0.5 * Math.min(1, R.speed));
-  });
-  for (let i = st.missiles.length; i < replayMsl.length; i++) replayMsl[i].visible = false;
+  }
+  for (const mesh of replayMsl.values()) if (mesh.userData.frame !== replayFrame) mesh.visible = false;
   // explosions as the playhead crosses each kill
   if (R.t > R.last) for (const ev of rec.events) {
     if (ev.t <= R.last || ev.t > R.t || !ev.at) continue;
@@ -2124,13 +2130,20 @@ function missileCamera(dt) {
     R.mslGone = 0;
     const v = _rv.copy(m.vel);
     if (v.lengthSq() < 1) v.copy(R.mslDir || _rv2.set(0, 0, -1)); v.normalize();
-    R.mslDir = (R.mslDir || new THREE.Vector3()).copy(v);
+    // the chase direction eases toward the flight path, so a hard turn swings the view round
+    // instead of snapping it
+    if (!R.mslDir) R.mslDir = v.clone(); else R.mslDir.lerp(v, 1 - Math.exp(-dt * 7)).normalize();
     R.mslLast = (R.mslLast || new THREE.Vector3()).copy(m.pos);
-    look = _rv2.copy(m.pos).addScaledVector(v, 400);
+    camera.position.copy(m.pos).addScaledVector(R.mslDir, -20); camera.position.y += 3;
+    // look along the flight path, turning toward the target as it comes into the missile's view
     const T = info.tgt != null ? G.byId[info.tgt] : null;
     const tp = T ? (T.unit ? T.pos : T.plane.alive ? T.plane.pos : null) : null;
-    if (tp) { _off.subVectors(tp, m.pos); const d = _off.length(); if (d > 1 && _off.dot(v) / d > 0.35) look.copy(tp); }
-    camera.position.copy(m.pos).addScaledVector(v, -24); camera.position.y += 3.5;
+    const dir = _rv2.copy(R.mslDir);
+    if (tp) {
+      _off.subVectors(tp, m.pos); const d = _off.length();
+      if (d > 1) { _off.divideScalar(d); const w = THREE.MathUtils.smoothstep(_off.dot(v), 0.2, 0.55); dir.lerp(_off, w).normalize(); }
+    }
+    look = dir.multiplyScalar(400).add(m.pos);
   } else if (R.mslLast) {
     R.mslGone += dt;
     look = R.mslLast;

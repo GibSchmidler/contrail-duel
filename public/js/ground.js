@@ -81,34 +81,66 @@ const CAMO = { usa: 0x8b7d55, rus: 0x56603e, chn: 0x5d6650, eur: 0x585f44, none:
 const _mats = new Map();
 function mat(hex, o = {}) {
   const k = hex + JSON.stringify(o);
-  if (!_mats.has(k)) _mats.set(k, new THREE.MeshStandardMaterial({ color: hex, roughness: 0.85, metalness: 0.1, flatShading: true, ...o }));
+  if (!_mats.has(k)) _mats.set(k, new THREE.MeshStandardMaterial({ color: hex, roughness: 0.85, metalness: 0.1, flatShading: true, envMapIntensity: 0.45, ...o }));
   return _mats.get(k);
 }
 const BURNT = new THREE.MeshStandardMaterial({ color: 0x1d1b19, roughness: 1, metalness: 0, flatShading: true });
 function box(g, w, h, d, x, y, z, m, ry = 0) { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); b.position.set(x, y + h / 2, z); b.rotation.y = ry; g.add(b); return b; }
 function cyl(g, r, h, x, y, z, m, seg = 10, rx = 0) { const c = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, seg), m); c.position.set(x, y + (rx ? 0 : h / 2), z); c.rotation.x = rx; g.add(c); return c; }
-function truck(g, x, z, ry, cm, len = 9) {
+// shared running gear
+const WHEEL = new THREE.CylinderGeometry(0.55, 0.55, 0.45, 12).rotateZ(PI / 2);
+const ROADWHEEL = new THREE.CylinderGeometry(0.38, 0.38, 0.3, 10).rotateZ(PI / 2);
+const TYRE = () => mat(0x1b1b1a, { roughness: 0.95 });
+const GLASS = () => mat(0x1d2a33, { roughness: 0.2, metalness: 0.5, flatShading: false, envMapIntensity: 1 });
+function wheels(t, wid, zs, geo = WHEEL, y = 0.55) {
+  for (const z of zs) for (const sd of [-1, 1]) { const w = new THREE.Mesh(geo, TYRE()); w.position.set(sd * (wid / 2 - 0.1), y, z); t.add(w); }
+}
+// a box with its front (-z) top edge cut back: sloped glacis / bonnet
+function wedge(g, w, h, d, x, y, z, m, cut = 0.45) {
+  const sh = new THREE.Shape(); sh.moveTo(-d / 2, 0); sh.lineTo(d / 2, 0); sh.lineTo(d / 2, h); sh.lineTo(-d / 2 + d * cut, h); sh.lineTo(-d / 2, h * 0.35); sh.closePath();
+  const geo = new THREE.ExtrudeGeometry(sh, { depth: w, bevelEnabled: false }); geo.rotateY(-PI / 2); geo.translate(w / 2, 0, 0);
+  // after the turn the profile's x runs along z, so the cut edge (at -d/2) faces forward
+  const b = new THREE.Mesh(geo, m); b.position.set(x, y, z); g.add(b); return b;
+}
+function truck(g, x, z, ry, cm, len = 9, cargo = false) {
   const t = new THREE.Group(); t.position.set(x, 0, z); t.rotation.y = ry; g.add(t);
-  box(t, 2.6, 1.1, len, 0, 0.5, 0, mat(0x222222));
-  box(t, 2.6, 2.0, 2.2, 0, 1.0, -len / 2 + 1.1, cm);
+  box(t, 2.2, 0.45, len - 0.4, 0, 0.75, 0.1, mat(0x262624));                              // chassis
+  wedge(t, 2.5, 2.1, 2.4, 0, 1.0, -len / 2 + 1.25, cm, 0.3);                               // cab
+  box(t, 2.3, 0.75, 0.06, 0, 2.15, -len / 2 + 0.33, GLASS());                               // windscreen
+  box(t, 2.5, 0.35, 0.3, 0, 0.75, -len / 2 + 0.05, mat(0x2a2a28));                          // bumper
+  wheels(t, 2.5, [-len / 2 + 1.3, len / 2 - 2.6, len / 2 - 1.2]);
+  if (cargo) {   // load bed with a canvas cover
+    box(t, 2.5, 0.5, len - 3.0, 0, 1.0, 1.3, cm);
+    const c = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.25, len - 3.2, 10, 1, false, PI / 2, PI), mat(0x5c5a44)); c.rotation.x = PI / 2; c.position.set(0, 1.5, 1.3); t.add(c);
+  }
   return t;
 }
 function launcher(g, x, z, ry, cm, tubes = 4, tilt = 0.6) {
   const t = truck(g, x, z, ry, cm, 10);
+  box(t, 2.4, 0.5, 6.4, 0, 1.0, 1.5, cm);
   const rack = new THREE.Group(); rack.position.set(0, 2.2, 1.5); rack.rotation.x = tilt; t.add(rack);
-  for (let i = 0; i < tubes; i++) { const c = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 7, 8), cm); c.position.set((i % 2 - 0.5) * 0.9, 3.4, Math.floor(i / 2) * 0.9 - 0.45); rack.add(c); }
+  const cap = mat(0x3a3d32);
+  for (let i = 0; i < tubes; i++) {
+    const px = (i % 2 - 0.5) * 0.9, pz = Math.floor(i / 2) * 0.9 - 0.45;
+    const c = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 7, 12), cm); c.position.set(px, 3.4, pz); rack.add(c);
+    const e = new THREE.Mesh(new THREE.CylinderGeometry(0.43, 0.43, 0.25, 12), cap); e.position.set(px, 6.85, pz); rack.add(e);
+  }
   return t;
 }
 function radarPanel(g, x, z, cm, y = 3.2, w = 3.6, h = 2.6) {
   const t = truck(g, x, z, 0, cm, 9);
+  box(t, 2.4, 1.6, 5.6, 0, 1.0, 1.5, cm);
   const mast = new THREE.Group(); mast.position.set(0, y, 1); t.add(mast);
   const p = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.3), mat(0xd8d8cc)); p.position.y = h / 2 + 0.4; p.rotation.x = -0.25; mast.add(p);
+  const face = new THREE.Mesh(new THREE.BoxGeometry(w * 0.9, h * 0.9, 0.05), mat(0x9a9c94)); face.position.set(0, h / 2 + 0.4, -0.16); face.rotation.x = -0.25; mast.add(face);
   return mast;
 }
 function tracked(g, x, z, ry, cm, len = 7, wid = 3.4) {
   const t = new THREE.Group(); t.position.set(x, 0, z); t.rotation.y = ry; g.add(t);
-  box(t, wid, 0.9, len, 0, 0.1, 0, mat(0x1e1e1c));
-  box(t, wid * 0.9, 1.2, len * 0.95, 0, 0.9, 0, cm);
+  for (const sd of [-1, 1]) box(t, 0.6, 0.85, len, sd * (wid / 2 - 0.3), 0.08, 0, mat(0x1e1e1c));     // tracks
+  wheels(t, wid - 0.25, Array.from({ length: 5 }, (_, i) => -len / 2 + 0.9 + (i * (len - 1.8)) / 4), ROADWHEEL, 0.45);
+  wedge(t, wid * 0.92, 1.25, len * 0.98, 0, 0.75, 0, cm, 0.22);                                     // hull with a sloped glacis
+  for (const sd of [-1, 1]) box(t, 0.7, 0.08, len * 0.96, sd * (wid / 2 - 0.3), 0.93, 0, cm);       // track guards
   return t;
 }
 function hull(g, len, wid, draft, freeboard, m) {
@@ -161,7 +193,18 @@ export function buildUnitMesh(D, country) {
       turret = tu; break;
     }
     case 'avenger': { const t = truck(g, 0, 0, 0, cm, 5); const tu = new THREE.Group(); tu.position.set(0, 2.1, 0.6); t.add(tu); box(tu, 1.2, 1.1, 1.2, 0, 0, 0, cm); for (const s of [-1, 1]) box(tu, 0.5, 0.6, 1.6, s * 0.95, 0.4, 0, cm); turret = tu; break; }
-    case 'manpads': { box(g, 7, 1.4, 5, 0, 0, 0, mat(0x4a5236)); for (const x of [-1.5, 1.5]) cyl(g, 0.35, 1.8, x, 0, 3.2, mat(0x3a4030), 6); break; }
+    case 'manpads': {
+      // a sandbagged firing position with a two-man team and a light vehicle behind it
+      const bags = new THREE.Mesh(new THREE.TorusGeometry(2.6, 0.45, 5, 14, PI * 1.5), mat(0x8a7d5c)); bags.rotation.x = -PI / 2; bags.rotation.z = PI * 0.75; bags.position.y = 0.3; g.add(bags);
+      const suit = mat(0x4a5236);
+      for (const [x, z, a] of [[-0.7, 0.2, 0], [0.8, -0.3, 0.6]]) {
+        const m = new THREE.Group(); m.position.set(x, 0, z); m.rotation.y = a; g.add(m);
+        cyl(m, 0.25, 1.2, 0, 0, 0, suit, 6); const hd = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 6), mat(0x3a4030)); hd.position.y = 1.45; m.add(hd);
+        const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.6, 6), mat(0x3a4030)); tube.rotation.x = PI / 2 - 0.5; tube.position.set(0.25, 1.4, -0.2); m.add(tube);
+      }
+      truck(g, 3.5, 6.5, 0.5, mat(0x4a5236), 5.5, true);
+      break;
+    }
     case 'ciws': { box(g, 3, 1.2, 3, 0, 0, 0, dark); const tu = new THREE.Group(); tu.position.y = 1.2; g.add(tu); cyl(tu, 1.0, 2.0, 0, 1.0, 0, mat(0xe0e0dc), 10); cyl(tu, 0.9, 1.6, 0, 1.8, 0, mat(0xe8e8e4), 10); cyl(tu, 0.18, 2.6, 0, 1.2, -1.6, mat(0x333333), 6, PI / 2); turret = tu; break; }
     case 'spaag': {
       const t = tracked(g, 0, 0, 0, cm);
@@ -171,12 +214,53 @@ export function buildUnitMesh(D, country) {
       const m = new THREE.Group(); m.position.set(0, 1.4, 1.0); tu.add(m); const d = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.9, 0.2), mat(0xcfcfc4)); d.position.y = 0.5; m.add(d); spin.push(m);
       turret = tu; break;
     }
-    case 'trucks': for (let i = 0; i < 4; i++) truck(g, (i % 2) * 4 - 2, i * 12 - 18, 0, cm, 8); break;
-    case 'tanks': for (let i = 0; i < 3; i++) { const t = tracked(g, (i - 1) * 7, (i % 2) * 6, 0, cm, 7.5, 3.6); box(t, 2.4, 0.9, 3, 0, 2.0, 0.4, cm); cyl(t, 0.12, 4.5, 0, 2.45, -3, mat(0x2a2a28), 6, PI / 2); } break;
-    case 'apcs': for (let i = 0; i < 3; i++) { const t = truck(g, (i - 1) * 6, (i % 2) * 7, 0, cm, 7); box(t, 2.6, 1.0, 6.4, 0, 1.4, 0.2, cm); } break;
+    case 'trucks': for (let i = 0; i < 4; i++) truck(g, (i % 2) * 4 - 2, i * 12 - 18, 0, cm, 8, true); break;
+    case 'tanks': for (let i = 0; i < 3; i++) {
+      const t = tracked(g, (i - 1) * 7, (i % 2) * 6, 0, cm, 7.5, 3.6);
+      // a low, faceted turret with the gun, its mantlet and a commander's cupola
+      const tu = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.5, 0.8, 7), cm); tu.scale.set(1, 1, 1.25); tu.position.set(0, 2.4, 0.4); t.add(tu);
+      box(t, 0.8, 0.6, 0.6, 0, 2.1, -1.3, cm);
+      cyl(t, 0.11, 5.0, 0, 2.4, -3.7, mat(0x2a2a28), 8, PI / 2);
+      cyl(t, 0.35, 0.3, 0.6, 2.8, 0.7, cm, 8);
+    } break;
+    case 'apcs': for (let i = 0; i < 3; i++) {
+      // eight-wheeled armoured carrier with a boat-shaped nose and a small gun turret
+      const t = new THREE.Group(); t.position.set((i - 1) * 6, 0, (i % 2) * 7); g.add(t);
+      wedge(t, 2.8, 1.5, 7.2, 0, 0.75, 0, cm, 0.32);
+      box(t, 2.9, 0.12, 6.6, 0, 1.4, 0.2, cm);
+      wheels(t, 2.9, [-2.5, -1.2, 1.2, 2.5]);
+      const tu = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.85, 0.55, 8), cm); tu.position.set(0, 2.5, -0.6); t.add(tu);
+      cyl(t, 0.06, 2.2, 0, 2.55, -1.9, mat(0x2a2a28), 6, PI / 2);
+    } break;
     case 'bunker': { const c = new THREE.Mesh(new THREE.CylinderGeometry(9, 9, 20, 14, 1, false, 0, PI), mat(0x8e8a80)); c.rotation.z = PI / 2; c.rotation.y = PI / 2; c.position.y = 0; g.add(c); box(g, 4, 2.6, 2, 0, 0, -10.2, mat(0x2a2a2a)); break; }
-    case 'depot': { for (let i = 0; i < 5; i++) { const a = i * 1.26; cyl(g, 6, 9, Math.cos(a) * 16, 0, Math.sin(a) * 16, mat(0xb9b9ae), 14); } box(g, 10, 4, 6, 0, 0, 0, cm); break; }
-    case 'hq': { box(g, 22, 8, 14, 0, 0, 0, mat(0x9a948a)); box(g, 10, 5, 8, -14, 0, 10, cm); cyl(g, 0.25, 22, 6, 8, 2, mat(0x444444), 5); break; }
+    case 'depot': {
+      for (let i = 0; i < 5; i++) {
+        const a = i * 1.26, x = Math.cos(a) * 16, z = Math.sin(a) * 16;
+        cyl(g, 6, 9, x, 0, z, mat(0xb9b9ae), 18);
+        const roof = new THREE.Mesh(new THREE.SphereGeometry(6, 18, 6, 0, PI * 2, 0, PI * 0.18), mat(0xb9b9ae, { flatShading: false })); roof.position.set(x, 9 - 6 * Math.cos(PI * 0.18), z); g.add(roof);
+        cyl(g, 6.05, 0.4, x, 3, z, mat(0x8a8a80), 18);
+        const st = box(g, 0.5, 9, 0.5, x + Math.cos(a) * 6.1, 0, z + Math.sin(a) * 6.1, mat(0x6a6a62)); st.rotation.y = -a;
+      }
+      cyl(g, 0.4, 32, 0, 0.6, 0, mat(0x777770), 6, PI / 2); const p2 = cyl(g, 0.4, 32, 0, 0.6, 0, mat(0x777770), 6, PI / 2); p2.rotation.set(PI / 2, 0, PI / 2);
+      box(g, 10, 4, 6, 0, 0, 0, cm);
+      truck(g, -6, 10, 1.2, cm, 8);
+      break;
+    }
+    case 'hq': {
+      const wall = mat(0x9a948a), roof = mat(0x6e6a62);
+      box(g, 22, 8, 14, 0, 0, 0, wall); box(g, 22.6, 0.6, 14.6, 0, 8, 0, roof);
+      for (let i = 0; i < 6; i++) for (const sd of [-1, 1]) box(g, 1.6, 1.4, 0.1, -8 + i * 3.2, 4.6, sd * 7.03, GLASS());
+      for (let i = 0; i < 6; i++) box(g, 1.6, 1.4, 0.1, -8 + i * 3.2, 1.6, -7.03, GLASS());
+      box(g, 3, 2, 3, 6, 8.6, -3, mat(0x8a8a84)); box(g, 2, 1.2, 2, -7, 8.6, 3, mat(0x8a8a84));
+      cyl(g, 0.25, 22, 6, 8, 2, mat(0x444444), 5); cyl(g, 0.12, 12, -9, 8.6, -4, mat(0x444444), 5);
+      const dish = new THREE.Mesh(new THREE.SphereGeometry(1.4, 12, 6, 0, PI * 2, 0, PI * 0.4), mat(0xd8d8d0, { side: THREE.DoubleSide })); dish.rotation.x = -1.1; dish.position.set(-3, 10.2, 4); g.add(dish);
+      // a camouflaged command vehicle and a tent beside the building
+      box(g, 10, 5, 8, -14, 0, 10, cm);
+      const ts = new THREE.Shape(); ts.moveTo(-3, 0); ts.lineTo(3, 0); ts.lineTo(0, 3.2); ts.closePath();
+      const tent = new THREE.Mesh(new THREE.ExtrudeGeometry(ts, { depth: 8, bevelEnabled: false }), mat(0x5a5f44)); tent.position.set(14, 0, 8); g.add(tent);
+      truck(g, 13, -12, 0.3, cm, 8, true);
+      break;
+    }
     case 'ewr': {
       for (const [x, z] of [[-2, -2], [2, -2], [-2, 2], [2, 2]]) { const l = cyl(g, 0.25, 20, x, 0, z, mat(0x777777), 4); l.rotation.z = x * 0.03; }
       const m = new THREE.Group(); m.position.y = 20; g.add(m); const a = new THREE.Mesh(new THREE.BoxGeometry(14, 4, 0.6), mat(0xd8d8cc)); a.position.y = 2.5; m.add(a); spin.push(m);

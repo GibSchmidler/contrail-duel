@@ -242,6 +242,12 @@ export class Combat {
         const o = resolve ? resolve(src) : null;
         if (o && o.T && o.T.stealth) o.bayUntil = performance.now() + 1600;
       }
+      // a fresh snapshot rarely agrees exactly with where we had drawn the missile: keep the
+      // difference as an offset that fades out, so it glides onto the new track instead of jumping
+      if (m.t > 0) {
+        (m.err || (m.err = new THREE.Vector3())).copy(m.pos).sub(_tmp.set(x, y, z)).addScaledVector(_tmp2.set(vx, vy, vz), -(m.lead || 0));
+        if (m.err.lengthSq() > 400 * 400) m.err.set(0, 0, 0);
+      }
       m.snapPos.set(x, y, z); m.vel.set(vx, vy, vz); m.snapT = now;
       m.burning = !!(flags & 1);
       m.phase = flags & 2 ? 'active' : flags & 4 ? 'dl' : 'none';
@@ -345,8 +351,10 @@ export class Combat {
     // ---- remote missile puppets ----
     for (const m of this.remoteMissiles.values()) {
       const age = Math.min(0.5, (now - m.snapT + oneWayMs) / 1000);
+      m.lead = Math.min(0.5, oneWayMs / 1000);
       const prev = _tmp2.copy(m.pos);
       m.pos.copy(m.snapPos).addScaledVector(m.vel, age);
+      if (m.err) { m.err.multiplyScalar(Math.exp(-dt * 6)); m.pos.add(m.err); }
       m.t += dt;
       this.placeMissileMesh(m);
       const w = WEAPONS[m.key];
