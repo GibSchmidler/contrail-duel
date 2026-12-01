@@ -15,6 +15,7 @@ import { Recorder, drawAar, drawBrief, MS } from './recorder.js';
 import { Profile, renderProfile, MEDAL_BY_ID } from './profile.js';
 import { Campaign, renderCampaign, missionById } from './campaign.js';
 import { sanitizeArt } from './noseart.js';
+import { liveryList, liveryOf, randomLivery } from './liveries.js';
 import { isClean } from './wordfilter.mjs';
 import { JETS, COUNTRIES, JETS_OF, jetOf, DEFAULT_JET } from './aircraft.js';
 import { Wrecks } from './wreck.js';
@@ -36,7 +37,11 @@ const settings = Object.assign({ name: 'Viper', invert: false, sound: true, coac
 })());
 if (!JETS[settings.jet]) settings.jet = DEFAULT_JET;
 if (!JETS[settings.jet].loadouts[settings.loadout]) settings.loadout = JETS[settings.jet].loadoutKeys[0];
-function myChoice() { return { jet: settings.jet, loadout: settings.loadout, art: sanitizeArt(settings.art) }; }
+if (!settings.paints || typeof settings.paints !== 'object') settings.paints = {};
+const myPaint = () => (liveryOf(settings.jet, settings.paints[settings.jet]) || {}).id || null;
+function myChoice() { return { jet: settings.jet, loadout: settings.loadout, art: sanitizeArt(settings.art), paint: myPaint() }; }
+// A paint scheme id that exists for this jet type, or null (the type's default scheme).
+const validPaint = (type, id) => (typeof id === 'string' && liveryList(type).some((l) => l.id === id) ? id : null);
 function saveSettings() { try { localStorage.setItem('contrail-settings', JSON.stringify(settings)); } catch {} }
 
 const userScenarios = (() => { try { return (JSON.parse(localStorage.getItem('contrail-scenarios') || '[]') || []).map(sanitize); } catch { return []; } })();
@@ -118,7 +123,7 @@ function ensureModel(e) {
   const type = e.plane.type;
   if (e.model && e.model.type === type) return e.model;
   if (e.model) { scene.remove(e.model.group); e.model.dispose(); }
-  const j = buildJet(type);
+  const j = buildJet(type, { livery: e.paint });
   if (e.art) addNoseArt(j, type, sanitizeArt(e.art));
   const tip = j.model.wing.pts.reduce((a, b) => (b[0] > a[0] || (b[0] === a[0] && b[1] > a[1]) ? b : a));
   j.tip = [tip[0] + 0.1, j.model.wing.y || 0, tip[1]];
@@ -236,7 +241,7 @@ function killPlane(e, cause, seed = (Math.random() * 2147483647) | 0, killerId, 
   pl.hp = 0; pl.alive = false; pl.firing = false;
   if (killerId == null) killerId = e.lastHit && G.time - e.lastHit.t < 25 ? e.lastHit.by : -1;
   const killer = killerId >= 0 ? G.byId[killerId] : null;
-  const handle = wrecks.spawn({ type: pl.type, pos: pl.pos.clone(), vel: pl.vel.clone(), quat: pl.quat.clone(), cause, seed });
+  const handle = wrecks.spawn({ type: pl.type, pos: pl.pos.clone(), vel: pl.vel.clone(), quat: pl.quat.clone(), cause, seed, livery: e.paint });
   e.handle = handle;
   audio.explosion(pl.pos, true);
   shakeAt(pl.pos, cause === 'msl' ? 1.3 : 0.7);
@@ -330,7 +335,7 @@ function spawnGroup(w) {
   w.slots.forEach((q, i) => {
     const type = resolveJet(q.jet === 'choice' ? 'random' : q.jet, lead, null); if (i === 0) lead = type;
     const loadout = pickLoadout(type, q.loadout, null);
-    roster.push({ id: G.spawnSeq++, side: w.side, idx: i, name: `${w.name} ${i + 1}`, type, loadout, skill: q.skill, aic: aiConfig(q), member: null, human: false, spawned: true, route: q.route || null, p: [sp[i].pos.x, sp[i].pos.y, sp[i].pos.z], q: [sp[i].quat.x, sp[i].quat.y, sp[i].quat.z, sp[i].quat.w], sp: sp[i].speed });
+    roster.push({ id: G.spawnSeq++, side: w.side, idx: i, name: `${w.name} ${i + 1}`, type, loadout, paint: randomLivery(type), skill: q.skill, aic: aiConfig(q), member: null, human: false, spawned: true, route: q.route || null, p: [sp[i].pos.x, sp[i].pos.y, sp[i].pos.z], q: [sp[i].quat.x, sp[i].quat.y, sp[i].quat.z, sp[i].quat.w], sp: sp[i].speed });
   });
   if (G.mode === 'online') net.send({ t: 'spawn', r: roster, rd: G.round });
   return roster.map(addSpawned);
@@ -447,7 +452,8 @@ function buildRoster(scn, seats, choices, names) {
       // time trials: only the human racers fly
       if (scn.mode === 'race' && !human) return;
       const loadout = pickLoadout(type, q.loadout, human && ch.jet === type ? ch.loadout : null);
-      roster.push({ id, side: k, idx: i, name: human ? names[member] || 'Pilot' : q.name || `${sd.name} ${i + 1}`, type, loadout, skill: q.skill, aic: aiConfig(q), member, human, route: q.route || null, art: human ? (choices[member] || {}).art || null : null });
+      roster.push({ id, side: k, idx: i, name: human ? names[member] || 'Pilot' : q.name || `${sd.name} ${i + 1}`, type, loadout, skill: q.skill, aic: aiConfig(q), member, human, route: q.route || null, art: human ? ch.art || null : null,
+        paint: human ? validPaint(type, ch.jet === type ? ch.paint : null) : randomLivery(type) });
     });
   });
   return roster;
@@ -626,7 +632,7 @@ function quickScenario() {
 net.on('choice', (m) => {
   if (G.role !== 'host' || !G.lobby) return;
   const jet = JETS[m.jet] ? m.jet : DEFAULT_JET;
-  G.lobby.choices[m.from] = { jet, loadout: JETS[jet].loadouts[m.loadout] ? m.loadout : JETS[jet].loadoutKeys[0], art: sanitizeArt(m.art) };
+  G.lobby.choices[m.from] = { jet, loadout: JETS[jet].loadouts[m.loadout] ? m.loadout : JETS[jet].loadoutKeys[0], art: sanitizeArt(m.art), paint: validPaint(jet, m.paint) };
   broadcastLobby();
   if (G.phase === 'menu' && !G.room.quick) renderLobby();
   maybeQuickStart();
@@ -1268,6 +1274,7 @@ function camSpace(v) { return v.clone().applyMatrix4(camera.matrixWorldInverse);
 
 // ---------------- per-plane visual effects ----------------
 const _wt = new THREE.Vector3();
+const _cq = new THREE.Quaternion();
 function planeEffects(e, dt) {
   const plane = e.plane;
   const jet = ensureModel(e);
@@ -1277,6 +1284,18 @@ function planeEffects(e, dt) {
   jet.group.quaternion.copy(plane.quat);
   jet.setThrottle(plane.eng ?? plane.throttle, G.time);
   jet.setStores(plane.stores);
+  // control surfaces follow the jet's rotation rates (works the same for AI and remote jets)
+  const cs = e.cs || (e.cs = { pitch: 0, roll: 0, yaw: 0, flaps: 0, q: plane.quat.clone() });
+  if (dt > 1e-4) {
+    _cq.copy(cs.q).invert().multiply(plane.quat);
+    // small-angle body rates: omega = 2 * (x, y, z) / dt for the frame's rotation
+    const sg = _cq.w < 0 ? -2 / dt : 2 / dt, wx = _cq.x * sg, wy = _cq.y * sg, wz = _cq.z * sg;
+    const cl = (v) => Math.max(-1, Math.min(1, v)), kk = 1 - Math.exp(-dt * 8);
+    cs.pitch += (cl(wx / 0.6) - cs.pitch) * kk; cs.roll += (cl(-wz / 2.5) - cs.roll) * kk; cs.yaw += (cl(-wy / 0.3) * 0.6 - cs.yaw) * kk;
+    cs.flaps += ((plane.flaps ?? 0) - cs.flaps) * (1 - Math.exp(-dt * 2));
+    cs.q.copy(plane.quat);
+  }
+  if (jet.setControls) { jet.setControls(cs); jet.setGear(!!plane.gear); jet.setCrew(!(e === G.mine && G.camMode === 'cockpit' && !G.replay && !G.freeCam)); }
   const g = plane.g ?? 1, alpha = plane.alpha ?? 0;
   if (g > 5 || alpha > 0.22) {
     const a = Math.min(0.5, (g - 4.5) * 0.08 + Math.max(0, alpha - 0.2));
@@ -2540,6 +2559,14 @@ function buildHangar() {
   }
   if (!T.loadouts[settings.loadout]) settings.loadout = T.loadoutKeys[0];
   sel.value = settings.loadout;
+  const ps = $('paint');
+  ps.innerHTML = '';
+  for (const L of liveryList(settings.jet)) {
+    const o = document.createElement('option');
+    o.value = L.id; o.textContent = L.name;
+    ps.appendChild(o);
+  }
+  ps.value = myPaint() || '';
 }
 function sendChoice() {
   if (!G.room) return;
@@ -2634,6 +2661,7 @@ function initMenu() {
   window.addEventListener('keydown', (e) => { if (e.key === 'Enter' && $('briefing').classList.contains('show')) briefingGo(); });
   for (const el of document.querySelectorAll('#menu input, #menu select')) el.addEventListener('change', readMenu);
   $('loadout').addEventListener('change', () => { readMenu(); sendChoice(); });
+  $('paint').addEventListener('change', () => { settings.paints[settings.jet] = $('paint').value; saveSettings(); sendChoice(); });
   showScreen('menu');
   // a shared scenario link: ?s=<code>
   const m = location.search.match(/[?&]s=([A-Za-z0-9_-]+)/);

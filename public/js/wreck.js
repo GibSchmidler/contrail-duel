@@ -122,9 +122,9 @@ export class Wrecks {
 
   // ------------------------------------------------------------------
   // cause: 'msl' | 'gun' | 'bounds' | 'crash'.  Returns a handle the death camera can follow.
-  spawn({ type, pos, vel, quat, cause, seed, scheme }) {
+  spawn({ type, pos, vel, quat, cause, seed, livery }) {
     const rand = mulberry32(seed >>> 0);
-    const build = buildJet(type, { scorch: cause === 'gun' || cause === 'bounds' ? 0.25 : 0.6 });
+    const build = buildJet(type, { scorch: cause === 'gun' || cause === 'bounds' ? 0.25 : 0.6, livery });
     this.builds.push(build);
     const meshes = [];
     build.group.traverse((o) => { if (o.isMesh) meshes.push(o); });
