@@ -20,6 +20,15 @@ function panelXZ(pts, t) {
   g.rotateX(PI / 2); g.translate(0, t / 2, 0);
   return g;
 }
+// Vertical panel from a [z, y] profile, thickness t, centred on x = 0.
+function panelZY(pts, t) {
+  const sh = new THREE.Shape(); sh.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) sh.lineTo(pts[i][0], pts[i][1]);
+  sh.closePath();
+  const g = new THREE.ExtrudeGeometry(sh, { depth: t, bevelEnabled: false });
+  g.rotateY(-PI / 2); g.translate(t / 2, 0, 0);
+  return g;
+}
 function lathe(prof, segs, sx, sy, y = 0) {
   const g = new THREE.LatheGeometry(prof.map(([r, z]) => new THREE.Vector2(Math.max(r, 0.001), z)), segs);
   g.rotateX(PI / 2); g.scale(sx, sy, 1); g.translate(0, y, 0);
@@ -147,19 +156,19 @@ function foil(pts, t, nu = 5, nv = 8) {
 // (absolute) where the rear `H` of the chord is a separate moving surface.
 // Returns the fixed part and each control surface with its hinge line ([span, chord] ends).
 const HINGE = 0.24;
-function controlSurface(pts, t, cuts, H = HINGE, nu = 7, nv = 8) {
+function controlSurface(pts, t, cuts, H = HINGE, nu = 7, nv = 8, slab = false) {
   const [x0, x1] = spanRange(pts), e = (x1 - x0) * 1e-3, eps = 0.004, gap = 0.012;
   const inCut = (x) => cuts.some((c) => x > c.a && x < c.b);
   const st = new Set(Array.from({ length: nu + 1 }, (_, i) => x0 + e + (x1 - x0 - 2 * e) * (i / nu)));
   for (const c of cuts) for (const x of [c.a - eps, c.a + eps, c.b - eps, c.b + eps]) if (x > x0 + e && x < x1 - e) st.add(x);
   const xs = [...st].sort((a, b) => a - b);
-  const half = (x) => foilT(pts, t, x) / 2;
+  const half = slab ? () => t / 2 : (x) => foilT(pts, t, x) / 2;
   const main = surfaceGeo(xs, (x) => { const [a, b] = chordAt(pts, x); return [a, inCut(x) ? b - H * (b - a) : b]; }, half,
-    (v, x) => (inCut(x) ? foilShape(v * (1 - H)) : foilShape(v)), nv);
+    slab ? () => 1 : (v, x) => (inCut(x) ? foilShape(v * (1 - H)) : foilShape(v)), nv);
   const parts = cuts.map((c) => {
     const ca = c.a + gap, cb = c.b - gap;
     const xs2 = Array.from({ length: 4 }, (_, i) => ca + (cb - ca) * (i / 3));
-    const geo = surfaceGeo(xs2, (x) => { const [a, b] = chordAt(pts, x); return [b - H * (b - a) + 0.01, b]; }, half, (v) => foilShape(1 - H + v * H), Math.min(4, Math.max(1, nv - 1)));
+    const geo = surfaceGeo(xs2, (x) => { const [a, b] = chordAt(pts, x); return [b - H * (b - a) + 0.01, b]; }, half, slab ? () => 1 : (v) => foilShape(1 - H + v * H), Math.min(4, Math.max(1, nv - 1)));
     const hz = (x) => { const [a, b] = chordAt(pts, x); return b - H * (b - a); };
     return { geo, kind: c.kind, a: [ca, hz(ca)], b: [cb, hz(cb)] };
   });
@@ -688,40 +697,25 @@ function makeMissile(d) {
 }
 
 // ---------------- jets ----------------
+// The jets are deliberately low-poly: faceted lathe fuselages, box intakes and flat extruded slabs
+// for wings and fins, flat-shaded, with real paint schemes and markings on top.
 const std = (o) => new THREE.MeshStandardMaterial(o);
 const _glass = {
-  smoke: std({ color: 0x24313d, roughness: 0.04, metalness: 0.1, flatShading: true, transparent: true, opacity: 0.42, depthWrite: false, envMapIntensity: 1.8 }),
-  gold: std({ color: 0x7d6a34, roughness: 0.05, metalness: 0.6, flatShading: true, transparent: true, opacity: 0.7, depthWrite: false, envMapIntensity: 1.6 }),
+  smoke: std({ color: 0x3a5068, roughness: 0.12, metalness: 0.35 }),
+  gold: std({ color: 0x8c7a44, roughness: 0.15, metalness: 0.55 }),
 };
 const _dark = std({ color: 0x232527, roughness: 0.5, metalness: 0.7, flatShading: true, side: THREE.DoubleSide });
-const _petal = std({ color: 0x5c5853, roughness: 0.42, metalness: 0.85, flatShading: true, side: THREE.DoubleSide });
 const _mouth = new THREE.MeshBasicMaterial({ color: 0x0a0b0c, side: THREE.DoubleSide });
 const _burnt = std({ color: 0x6b5d50, roughness: 0.45, metalness: 0.8, flatShading: true, side: THREE.DoubleSide });
 const _frame = std({ color: 0x2f3237, roughness: 0.6, metalness: 0.4 });
-const _tub = std({ color: 0x1b1c1e, roughness: 0.9, metalness: 0, side: THREE.DoubleSide });
-const _suit = std({ color: 0x55603f, roughness: 0.95, metalness: 0 });
-const _helmet = std({ color: 0xcfcbbf, roughness: 0.45, metalness: 0.05, flatShading: true });
-const _visor = std({ color: 0x1a1d22, roughness: 0.08, metalness: 0.7, envMapIntensity: 1.4, flatShading: true });
 const _strut = std({ color: 0xb8bcbf, roughness: 0.35, metalness: 0.8, flatShading: true });
 const _tyre = std({ color: 0x161616, roughness: 0.92, metalness: 0, flatShading: true });
 const _navR = new THREE.MeshBasicMaterial({ color: 0xff2a20 }), _navG = new THREE.MeshBasicMaterial({ color: 0x30ff60 }), _navW = new THREE.MeshBasicMaterial({ color: 0xffffff });
-// afterburner plume: bright at the nozzle, fading out, with shock diamonds
-let _plumeTex = null;
-function plumeTex() {
-  if (_plumeTex || typeof document === 'undefined') return _plumeTex;
-  const c = document.createElement('canvas'); c.width = 8; c.height = 256;
-  const x = c.getContext('2d');
-  for (let i = 0; i < 256; i++) {
-    const v = i / 255, fade = Math.pow(1 - v, 1.6), diamond = 0.65 + 0.35 * Math.pow(Math.abs(Math.cos(v * PI * 5.5)), 6);
-    const a = Math.max(0, fade * diamond);
-    x.fillStyle = `rgba(255,255,255,${a})`; x.fillRect(0, 255 - i, 8, 1);
-  }
-  _plumeTex = new THREE.CanvasTexture(c);
-  return _plumeTex;
-}
+// Drawn panel lines and weathering (detailMaps) are off: the jets keep clean, flat colours.
+const PANEL_DETAIL = false;
 const _boxCache = new Map();
 
-// opts.scorch (0..1) builds burnt wreckage: no flames, stores, crew or markings.
+// opts.scorch (0..1) builds burnt wreckage: no flames, stores or markings.
 // opts.livery picks the paint scheme (liveries.js); the jet's first scheme otherwise.
 export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   const key = MODELS[typeKey] ? typeKey : DEFAULT_JET;
@@ -732,27 +726,24 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   const wreck = opts.scorch != null;
   const scorch = wreck ? opts.scorch : 0;
   const g = new THREE.Group();
-  // low-poly look: every surface flat-shaded so the facets show
-  const PS = paintSet(P, scorch), paint = PS.flat, paintS = PS.flat;
+  const PS = paintSet(P, scorch), paint = PS.flat;
   const FS = P.fin != null ? paintSet({ ...P, top: P.fin, belly: P.fin, patch: P.fin, patch2: P.fin, pattern: 'plain' }, scorch) : null;
-  const finMat = FS ? FS.flat : paintS;
-  const F = M.fus, round = F.segs > 8;
-  const radome = std({ color: P.radome, roughness: 0.55, metalness: 0.02, flatShading: true, side: THREE.DoubleSide, envMapIntensity: 0.7 });
+  const finMat = FS ? FS.flat : paint;
+  const radome = std({ color: P.radome, roughness: 0.55, metalness: 0.2, flatShading: true, side: THREE.DoubleSide });
   if (wreck) radome.color.lerp(new THREE.Color(0x111111), scorch * 0.8);
   const add = (geo, mat, part, parent = g) => { const m = new THREE.Mesh(geo, mat); m.userData.part = part; parent.add(m); return m; };
   const both = (geo, mat, partR, partL) => { add(geo, mat, partR); add(mirrorX(geo), mat, partL || partR); };
   // control surfaces hang on pivots so they can move; geometry stays in body space
   const movers = [];
-  const pivot = (geo, mat, part, A, B, kind, side, horiz) => {
+  const pivot = (geo, mat, part, A, Bp, kind, side, horiz) => {
     const pv = new THREE.Group(); pv.position.copy(A); g.add(pv);
     const m = add(geo, mat, part, pv); m.position.copy(A).negate();
-    const axis = B.clone().sub(A).normalize();
+    const axis = Bp.clone().sub(A).normalize();
     movers.push({ pv, axis, kind, side, k: horiz ? -Math.sign(axis.x || 1) : Math.sign(axis.y || 1) });
   };
 
-  // fuselage: radome, forward fuselage and the rest, split where the airframe would tear.
-  // Stealth jets get a chined (diamond-ish) cross-section.
-  const prof = F.prof, segs = F.segs, fusMat = paint;
+  // fuselage: radome, forward fuselage and the rest, split where the airframe would tear
+  const F = M.fus, prof = F.prof;
   const sp = F.split;
   const k = prof.findIndex(([, z]) => z > sp);
   const [r0, z0] = prof[k - 1], [r1, z1] = prof[k];
@@ -760,28 +751,28 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   const front = [...prof.slice(0, k), [rs, sp]], back = [[rs, sp], ...prof.slice(k)];
   const radLen = Math.min(2.4, (sp - prof[0][1]) * 0.55);
   const rk = Math.max(1, front.findIndex(([, z]) => z > prof[0][1] + radLen));
-  add(lathe(front.slice(0, rk + 1), segs, F.sx, F.sy, F.y || 0), radome, 'nose');
-  add(lathe(front.slice(rk), segs, F.sx, F.sy, F.y || 0), fusMat, 'nose');
-  add(lathe(back, segs, F.sx, F.sy, F.y || 0), fusMat, 'core');
+  add(lathe(front.slice(0, rk + 1), F.segs, F.sx, F.sy, F.y || 0), radome, 'nose');
+  add(lathe(front.slice(rk), F.segs, F.sx, F.sy, F.y || 0), paint, 'nose');
+  add(lathe(back, F.segs, F.sx, F.sy, F.y || 0), paint, 'core');
   const rAt = (z) => { for (let i = 1; i < prof.length; i++) if (prof[i][1] >= z) { const [ra, za] = prof[i - 1], [rb, zb] = prof[i]; return ra + (rb - ra) * ((z - za) / Math.max(1e-6, zb - za)); } return prof[prof.length - 1][0]; };
   if (wreck) {
     const cap = new THREE.CircleGeometry(rs * 0.92, 10); cap.scale(F.sx, F.sy, 1); cap.translate(0, F.y || 0, sp);
     add(cap, _dark, 'nose'); add(cap.clone().translate(0, 0, 0.02), _dark, 'core');
   }
 
-  // lifting body between the engines (Flankers, MiG-29, F-15), LERX, tail stinger
+  // flat lifting body between nacelles (Flankers, MiG-29, F-15), LERX, tail stinger
   if (M.body) { const b = M.body; const geo = panelXZ(b.pts, b.t); geo.translate(0, b.y, 0); both(geo, paint, 'core'); }
-  if (M.lerx) { const b = M.lerx; const geo = foil(b.pts, b.t, 2, 3); geo.translate(0, b.y, 0); both(geo, paintS, 'core'); }
+  if (M.lerx) { const b = M.lerx; const geo = panelXZ(b.pts, b.t); geo.translate(0, b.y, 0); both(geo, paint, 'core'); }
   if (M.stinger) {
-    const s = M.stinger;
-    add(lathe([[s.r, s.z0], [s.r * 0.95, (s.z0 + s.z1) / 2], [s.r * 0.6, s.z1 - 0.3], [0.05, s.z1]], 10, 1, 1, s.y), paintS, 'core');
+    const s2 = M.stinger;
+    add(lathe([[s2.r, s2.z0], [s2.r * 0.95, (s2.z0 + s2.z1) / 2], [s2.r * 0.6, s2.z1 - 0.3], [0.05, s2.z1]], 10, 1, 1, s2.y), paint, 'core');
   }
 
-  // intakes and engine nacelles: boxes whose front face is raked like the real intake mouth
+  // intakes and engine nacelles
   for (const n of M.nacelles || []) {
     const hw = n.w / 2, hh = n.h / 2, hw1 = n.w1 / 2, hh1 = n.h1 / 2;
     const zf = n.z0, zb = n.z1, L = n.lip;
-    // front corners (tl, tr, br, bl)
+    // front corners (tl, tr, br, bl); the lip rakes the mouth
     let ztl = zf, ztr = zf, zbr = zf, zbl = zf;
     if (n.intake === 'rect' || n.intake === 'dsi') { zbl = zbr = zf + L; }                     // top lip forward
     if (n.intake === 'chin' || n.intake === 'chin2') { ztl = ztr = zf + L; }                   // lower lip forward ("smile")
@@ -813,10 +804,9 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
 
   // nozzles and afterburner flames
   const flames = [];
-  const pt = plumeTex();
   const flameMats = {
-    outer: new THREE.MeshBasicMaterial({ color: 0xff9a4a, map: pt, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
-    inner: new THREE.MeshBasicMaterial({ color: 0xffd9a0, map: pt, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+    outer: new THREE.MeshBasicMaterial({ color: 0xff8a3d, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+    inner: new THREE.MeshBasicMaterial({ color: 0xbfd8ff, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
     disc: new THREE.MeshBasicMaterial({ color: 0xff7030, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
   };
   const nozzleList = [];
@@ -827,30 +817,24 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
       const fq = [[-n.w / 2, n.h / 2, -hz], [n.w / 2, n.h / 2, -hz], [n.w / 2, -n.h / 2, -hz], [-n.w / 2, -n.h / 2, -hz]];
       const bq = [[-n.w / 2, n.h * 0.38, hz], [n.w / 2, n.h * 0.38, hz], [n.w / 2, -n.h * 0.38, hz], [-n.w / 2, -n.h * 0.38, hz]];
       const geo = block(fq, bq); geo.translate(n.x, n.y, n.z);
-      add(geo, _petal, 'core');
-      const inner = new THREE.PlaneGeometry(n.w * 0.9, n.h * 0.6); inner.translate(n.x, n.y, n.z + hz - 0.05); add(inner, _mouth, 'core');
+      add(geo, _dark, 'core');
     } else {
-      // engine can, then a ring of overlapping petals ("turkey feathers") that narrows to the exit
-      const can = new THREE.CylinderGeometry(n.r * 1.02, n.r * 1.0, n.len * 0.35, 12, 1, true); can.rotateX(PI / 2); can.translate(n.x, n.y, n.z - n.len * 0.32);
-      add(can, n.type === 'tvc' ? _dark : _burnt, 'core');
-      const pet = new THREE.CylinderGeometry(n.r * 1.0, n.r * (n.type === 'tvc' ? 0.93 : 0.86), n.len * 0.68, 12, 1, true); pet.rotateX(PI / 2); pet.translate(n.x, n.y, n.z + n.len * 0.16);
-      add(pet, n.type === 'tvc' ? _burnt : _petal, 'core');
-      const lip = new THREE.TorusGeometry(n.r * (n.type === 'tvc' ? 0.93 : 0.86), 0.025, 3, 12); lip.translate(n.x, n.y, n.z + n.len / 2);
-      add(lip, _dark, 'core');
-      const liner = new THREE.CylinderGeometry(n.r * 0.8, n.r * 0.84, n.len * 0.8, 12, 1, true); liner.rotateX(PI / 2); liner.translate(n.x, n.y, n.z + n.len * 0.05);
-      add(liner, _mouth, 'core');
-      const fh = new THREE.TorusGeometry(n.r * 0.45, 0.03, 4, 16); fh.translate(n.x, n.y, n.z - n.len * 0.2);
-      add(fh, _petal, 'core');
+      const geo = new THREE.CylinderGeometry(n.r * (n.type === 'tvc' ? 0.95 : 0.88), n.r, n.len, 14, 1, true); geo.rotateX(PI / 2); geo.translate(n.x, n.y, n.z);
+      add(geo, n.type === 'tvc' ? _burnt : _dark, 'core');
+      if (n.type === 'tvc') { // the movable petal ring
+        const ring = new THREE.CylinderGeometry(n.r * 1.03, n.r * 1.03, 0.25, 14, 1, true); ring.rotateX(PI / 2); ring.translate(n.x, n.y, n.z - n.len * 0.3);
+        add(ring, _dark, 'core');
+      }
     }
-    const disc = new THREE.CircleGeometry(n.r * 0.8, 16); disc.translate(n.x, n.y, n.z - n.len * 0.3);
+    const disc = new THREE.CircleGeometry(n.r * 0.8, 12); disc.translate(n.x, n.y, n.z + n.len * 0.3);
     add(disc, _mouth, 'core');
     if (!wreck) {
       const fg = new THREE.Group();
       fg.position.set(n.x, n.y, n.z + n.len / 2 - 0.05);
       const sc = n.r / 0.62;
-      const outer = new THREE.ConeGeometry(0.6 * sc, 4.5 * sc, 16, 1, true); outer.rotateX(PI / 2); outer.translate(0, 0, 2.25 * sc);
-      const inner = new THREE.ConeGeometry(0.38 * sc, 2.6 * sc, 12, 1, true); inner.rotateX(PI / 2); inner.translate(0, 0, 1.3 * sc);
-      fg.add(new THREE.Mesh(outer, flameMats.outer), new THREE.Mesh(inner, flameMats.inner), new THREE.Mesh(new THREE.CircleGeometry(0.62 * sc, 16), flameMats.disc));
+      const outer = new THREE.ConeGeometry(0.62 * sc, 4 * sc, 14, 1, true); outer.rotateX(PI / 2); outer.translate(0, 0, 2 * sc);
+      const inner = new THREE.ConeGeometry(0.4 * sc, 2.5 * sc, 12, 1, true); inner.rotateX(PI / 2); inner.translate(0, 0, 1.25 * sc);
+      fg.add(new THREE.Mesh(outer, flameMats.outer), new THREE.Mesh(inner, flameMats.inner), new THREE.Mesh(new THREE.CircleGeometry(0.66 * sc, 14), flameMats.disc));
       if (n.type === '2d') fg.scale.set(1.3, 0.6, 1);
       fg.userData.base = fg.scale.clone();
       fg.traverse((o) => { o.userData.part = 'flame'; });
@@ -858,14 +842,14 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
     }
   }
 
-  // wings, canards, stabilators: airfoil surfaces with flaps, ailerons / elevons and all-moving tails
+  // wings, canards, stabilators: flat slabs, with flaps, ailerons / elevons and all-moving tails
   const W = M.wing, [wx0, wx1] = spanRange(W.pts), ws = wx1 - wx0;
   const wingCuts = M.stab
     ? [{ a: wx0 + ws * 0.03, b: wx0 + ws * 0.5, kind: 'flap' }, { a: wx0 + ws * 0.53, b: wx0 + ws * 0.93, kind: 'aileron' }]
     : [{ a: wx0 + ws * 0.05, b: wx0 + ws * 0.5, kind: 'elevon' }, { a: wx0 + ws * 0.53, b: wx0 + ws * 0.93, kind: 'elevon' }];
   const surface = (S, partR, partL, cuts, allMoving) => {
     const base = new THREE.Matrix4().makeTranslation(0, S.y || 0, 0).multiply(new THREE.Matrix4().makeRotationZ(S.dihedral || 0));
-    const res = cuts ? controlSurface(S.pts, S.t, cuts, HINGE, 3, 3) : { main: foil(S.pts, S.t, 2, 3), parts: [] };
+    const res = cuts ? controlSurface(S.pts, S.t, cuts, HINGE, 3, 1, true) : { main: panelXZ(S.pts, S.t), parts: [] };
     for (const side of [1, -1]) {
       const mtx = side > 0 ? base : new THREE.Matrix4().makeScale(-1, 1, 1).multiply(base);
       const part = side > 0 ? partR : partL || partR;
@@ -873,9 +857,9 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
       const geoOf = (g0) => { const g1 = g0.clone().applyMatrix4(mtx); return side < 0 ? orient(g1) : g1; };
       if (allMoving) {
         const [x0] = spanRange(S.pts), [a, b] = chordAt(S.pts, x0 + 0.01), zp = a + (b - a) * 0.45;
-        pivot(geoOf(res.main), paintS, part, P3([x0, zp]), P3([x0 + 1, zp]), allMoving, side, true);
-      } else add(geoOf(res.main), paintS, part);
-      for (const c of res.parts) pivot(geoOf(c.geo), paintS, part, P3(c.a), P3(c.b), c.kind, side, true);
+        pivot(geoOf(res.main), paint, part, P3([x0, zp]), P3([x0 + 1, zp]), allMoving, side, true);
+      } else add(geoOf(res.main), paint, part);
+      for (const c of res.parts) pivot(geoOf(c.geo), paint, part, P3(c.a), P3(c.b), c.kind, side, true);
     }
   };
   surface(W, 'wingR', 'wingL', wingCuts);
@@ -883,15 +867,14 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   if (M.stab) surface(M.stab, 'stabR', 'stabL', null, 'stab');
   if (M.tipPods) {
     const [x, y, z, len, r] = M.tipPods;
-    const pod = lathe([[0, z - len / 2 - 0.25], [r * 0.7, z - len / 2], [r, z - len / 2 + 0.4], [r, z + len / 2 - 0.3], [r * 0.6, z + len / 2]], 8, 1, 1, y);
-    pod.translate(x, 0, 0);
+    const pod = new THREE.CylinderGeometry(r, r, len, 8); pod.rotateX(PI / 2); pod.translate(x, y, z);
     both(pod, radome, 'wingR', 'wingL');
   }
 
   // vertical tails (single on the centreline, or a canted pair) with rudders, ventral fins
   const finMatrix = (x, y0, cant, side) => new THREE.Matrix4().makeTranslation(x * side, y0, 0).multiply(new THREE.Matrix4().makeRotationZ(-cant * side));
   const fs = M.fins, finPts = fs.pts.map(([z, y]) => [y, z]), [fh0, fh1] = spanRange(finPts), fhh = fh1 - fh0;
-  const finCut = controlSurface(finPts, fs.t, [{ a: fh0 + fhh * 0.08, b: fh0 + fhh * 0.78, kind: 'rudder' }], HINGE, 3, 3);
+  const finCut = controlSurface(finPts, fs.t, [{ a: fh0 + fhh * 0.08, b: fh0 + fhh * 0.78, kind: 'rudder' }], HINGE, 3, 1, true);
   const finParts = fs.x === 0 ? [[1, 'fin']] : [[1, 'finR'], [-1, 'finL']];
   const finDecals = [];
   for (const [side, part] of finParts) {
@@ -899,7 +882,7 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
     const fm = mtx.clone().multiply(new THREE.Matrix4().makeRotationZ(PI / 2));
     add(finCut.main.clone().applyMatrix4(fm), finMat, part);
     for (const c of finCut.parts) {
-      const P3 = ([s, z]) => new THREE.Vector3(s, 0, z).applyMatrix4(fm);
+      const P3 = ([s2, z]) => new THREE.Vector3(s2, 0, z).applyMatrix4(fm);
       pivot(c.geo.clone().applyMatrix4(fm), finMat, part, P3(c.a), P3(c.b), 'rudder', side, false);
     }
     finDecals.push({ mtx, part, side });
@@ -907,44 +890,22 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   if (M.ventral) {
     const v = M.ventral;
     for (const side of [1, -1]) {
-      const geo = foil(v.pts.map(([z, y]) => [y, z]), 0.08, 1, 3); geo.rotateZ(PI / 2); geo.applyMatrix4(finMatrix(v.x, v.y0, -v.cant, side));
-      add(geo, paintS, 'core');
+      const geo = panelZY(v.pts, 0.08); geo.applyMatrix4(finMatrix(v.x, v.y0, -v.cant, side));
+      add(geo, paint, 'core');
     }
   }
 
-  // small antennas on the spine and belly
+  // canopy, sensors, probe
   const C = M.canopy;
-  {
-    const za = C.z + C.len / 2 + 1.1, ytop = (F.y || 0) + rAt(za) * F.sy, ybot = (F.y || 0) - rAt(za + 1.5) * F.sy;
-    const blade = (z, y0, h) => { const geo = foil([[0, z - 0.16], [h, z + 0.02], [h, z + 0.12], [0, z + 0.2]].map(([s, c]) => [Math.abs(s), c]), 0.04, 2, 4); geo.rotateZ(PI / 2 * Math.sign(h)); geo.translate(0, y0, 0); add(geo, paintS, 'core'); };
-    blade(za, ytop - 0.03, 0.26); blade(za + 1.5, ybot + 0.03, -0.2);
-  }
-
-  // canopy: tinted glass on a sill, with the pilot in the cockpit behind it
-  const can = new THREE.SphereGeometry(1, 14, 8); can.scale(C.w, C.h, C.len / 2); can.translate(0, C.y, C.z);
-  const canopy = add(can, wreck ? _tub : _glass[C.glass || 'smoke'], 'canopy'); canopy.renderOrder = 2;
-  const sill = new THREE.TorusGeometry(1, 0.045, 4, 28); sill.rotateX(PI / 2); sill.scale(C.w, 1, C.len / 2); sill.translate(0, C.y + 0.03, C.z);
-  add(sill, _frame, 'canopy');
+  const can = new THREE.SphereGeometry(1, 16, 10); can.scale(C.w, C.h, C.len / 2); can.translate(0, C.y, C.z);
+  const canopy = add(can, wreck ? _dark : _glass[C.glass || 'smoke'], 'canopy');
   if (C.framed) {
     const fr = new THREE.TorusGeometry(1, 0.04, 4, 16, PI); fr.scale(C.w * 1.02, C.h * 1.02, 1); fr.translate(0, C.y, C.z - C.len * 0.18);
     add(fr, _frame, 'canopy');
   }
-  const crew = new THREE.Group();
-  if (!wreck) {
-    const tub = new THREE.SphereGeometry(1, 12, 4, 0, PI * 2, PI / 2, PI / 2); tub.scale(C.w * 0.95, C.h * 0.9, C.len / 2 * 0.95); tub.translate(0, C.y + 0.02, C.z);
-    add(tub, _tub, 'nose');
-    const ftop = Math.max(C.y, (F.y || 0) + rAt(C.z) * F.sy - 0.12), topY = C.y + C.h, hv = topY - ftop;
-    const hr = Math.max(0.085, Math.min(0.14, hv * 0.3)), hz = C.z + C.len * 0.06, hy = topY - 0.07 - hr - hv * 0.08;
-    const coam = new THREE.BoxGeometry(C.w * 1.1, 0.12, 0.35); coam.translate(0, ftop + 0.04, C.z - C.len * 0.24); add(coam, _tub, 'nose');
-    const helmet = new THREE.SphereGeometry(hr, 8, 6); helmet.translate(0, hy, hz); add(helmet, _helmet, 'canopy', crew);
-    const visor = new THREE.SphereGeometry(hr * 1.03, 8, 4, PI * 0.55, PI * 0.9, PI * 0.3, PI * 0.35); visor.translate(0, hy, hz); add(visor, _visor, 'canopy', crew);
-    const torso = new THREE.BoxGeometry(hr * 3.4, Math.max(0.1, hy - hr - ftop), hr * 2.4); torso.translate(0, (hy - hr + ftop) / 2, hz + hr * 0.5); add(torso, _suit, 'canopy', crew);
-    const seat = new THREE.BoxGeometry(hr * 3.6, Math.max(0.15, hy + hr * 1.4 - ftop), 0.1); seat.translate(0, (hy + hr * 1.4 + ftop) / 2, hz + hr * 2.1); add(seat, _tub, 'canopy', crew);
-    g.add(crew);
-  }
-  if (M.irst) { const b = new THREE.SphereGeometry(0.17, 12, 8); b.translate(...M.irst); add(b, _glass.gold, 'nose'); }
+  if (M.irst) { const b = new THREE.SphereGeometry(0.17, 10, 8); b.translate(...M.irst); add(b, _glass.gold, 'nose'); }
   if (M.probe) {
-    const len = 1.3, pr = new THREE.CylinderGeometry(0.03, 0.05, len, 8); pr.rotateX(PI / 2);
+    const len = 1.3, pr = new THREE.CylinderGeometry(0.03, 0.05, len, 6); pr.rotateX(PI / 2);
     if (M.probe === 'side') pr.translate(0.45, 0.55, prof[0][1] + 2.2); else pr.translate(0, F.y || 0, prof[0][1] - len / 2 + 0.05);
     add(pr, _dark, 'nose');
   }
@@ -962,21 +923,23 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
     void ft; void fa;
   }
 
-  // body extents and the detail maps for this jet type
-  let box = _boxCache.get(key);
-  if (!box) {
-    const bb = new THREE.Box3(); g.updateMatrixWorld(true);
-    g.traverse((o) => { if (o.isMesh && o.userData.part !== 'flame') bb.expandByObject(o); });
-    box = { xmax: Math.max(-bb.min.x, bb.max.x) + 0.05, zmin: bb.min.z - 0.05, zmax: bb.max.z + 0.05, ymin: bb.min.y - 0.05, ymax: bb.max.y + 0.05 };
-    _boxCache.set(key, box);
-  }
+  // gear positions (also used by the optional panel-detail maps)
   const zN = prof[0][1], zT = prof[prof.length - 1][1];
   const [wa, wb] = chordAt(W.pts, wx0 + 0.01), offN = (M.nacelles || []).find((n) => n.x > 0);
   const gearAt = { noseGearZ: zN + (zT - zN) * 0.27, mainGearZ: wa + (wb - wa) * 0.6, mainGearX: offN ? offN.x : Math.max(0.9, rAt(wa + (wb - wa) * 0.6) * F.sx * 0.85) };
-  const det = detailMaps(key, M, box, { wing: wingCuts, ...gearAt });
-  for (const S of [PS, FS]) if (S && det) {
-    S.U.uDetT.value = det.top; S.U.uDetB.value = det.bot; S.U.uDetS.value = det.side; S.U.uDet.value = 1;
-    S.U.uBox.value.set(box.xmax, box.zmin, box.zmax, 1); S.U.uBoxY.value.set(box.ymin, box.ymax);
+  if (PANEL_DETAIL) {
+    let box = _boxCache.get(key);
+    if (!box) {
+      const bb = new THREE.Box3(); g.updateMatrixWorld(true);
+      g.traverse((o) => { if (o.isMesh && o.userData.part !== 'flame') bb.expandByObject(o); });
+      box = { xmax: Math.max(-bb.min.x, bb.max.x) + 0.05, zmin: bb.min.z - 0.05, zmax: bb.max.z + 0.05, ymin: bb.min.y - 0.05, ymax: bb.max.y + 0.05 };
+      _boxCache.set(key, box);
+    }
+    const det = detailMaps(key, M, box, { wing: wingCuts, ...gearAt });
+    for (const S of [PS, FS]) if (S && det) {
+      S.U.uDetT.value = det.top; S.U.uDetB.value = det.bot; S.U.uDetS.value = det.side; S.U.uDet.value = 1;
+      S.U.uBox.value.set(box.xmax, box.zmin, box.zmax, 1); S.U.uBoxY.value.set(box.ymin, box.ymax);
+    }
   }
 
   // landing gear (down only when lowered): nose leg and two main legs; wheels touch 2.4 m below
@@ -1005,20 +968,17 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   // ---- markings ----
   if (!wreck && typeof document !== 'undefined') {
     const ins = insignia(P.ins);
-    const finHt = (y) => foilT(finPts, fs.t, y) / 2 + 0.015;
     const decal = (tex, w, h, mtx, part) => {
       const geo = new THREE.PlaneGeometry(w, h); geo.applyMatrix4(mtx);
       const m = new THREE.Mesh(geo, decalMat(tex)); m.userData.part = part; m.renderOrder = 1; g.add(m);
     };
-    const tipX = wx1;
-    const xs = tipX * 0.66, [za, zb] = chordAt(W.pts, xs), zc = za + (zb - za) * 0.42;
+    const xs = wx1 * 0.66, [za, zb] = chordAt(W.pts, xs), zc = (za + zb) / 2;
     if (ins) {
       const [tex, asp] = ins;
-      const s = Math.min(1.5, (zb - za) * 0.62) * (asp > 1 ? 0.8 : 1);
+      const s2 = Math.min(1.5, (zb - za) * 0.75) * (asp > 1 ? 0.8 : 1);
       const dih = (W.dihedral || 0) * xs;
-      const ht = foilT(W.pts, W.t, xs) / 2 + 0.015;
-      const yTop = (W.y || 0) + ht, yBot = (W.y || 0) - ht;
-      const wingDecal = (side, top) => decal(tex, s * asp, s, new THREE.Matrix4().makeTranslation(side * xs, (top ? yTop : yBot) + dih, zc).multiply(new THREE.Matrix4().makeRotationX(top ? -PI / 2 : PI / 2)), side > 0 ? 'wingR' : 'wingL');
+      const yTop = (W.y || 0) + W.t / 2 + 0.03, yBot = (W.y || 0) - W.t / 2 - 0.03;
+      const wingDecal = (side, top) => decal(tex, s2 * asp, s2, new THREE.Matrix4().makeTranslation(side * xs, (top ? yTop : yBot) + dih, zc).multiply(new THREE.Matrix4().makeRotationX(top ? -PI / 2 : PI / 2)), side > 0 ? 'wingR' : 'wingL');
       // USA style: top of the left wing and bottom of the right; others both wings
       if (P.ins.startsWith('usa')) { wingDecal(-1, true); wingDecal(1, false); }
       else { wingDecal(1, true); wingDecal(-1, true); wingDecal(1, false); wingDecal(-1, false); }
@@ -1027,22 +987,21 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
         for (const side of [1, -1]) decal(tex, sz * asp, sz, new THREE.Matrix4().makeTranslation(side * x, y, z).multiply(new THREE.Matrix4().makeRotationY(side * PI / 2)), 'core');
       }
       if (P.finIns) for (const fd of finDecals) {
-        const zc2 = (fs.pts[0][0] + fs.pts[1][0] + fs.pts[2][0] + fs.pts[3][0]) / 4 - 0.2, yc = fs.pts[2][1] * 0.5;
+        const zc2 = (fs.pts[0][0] + fs.pts[1][0] + fs.pts[2][0] + fs.pts[3][0]) / 4, yc = fs.pts[2][1] * 0.5;
         const sz = Math.min(1.3, fs.pts[2][1] * 0.42);
         for (const face of [1, -1]) {
           if (fs.x !== 0 && face !== fd.side) continue; // a pair of fins: outer faces only
-          decal(tex, sz * asp, sz, fd.mtx.clone().multiply(new THREE.Matrix4().makeTranslation(face * finHt(yc), yc, zc2)).multiply(new THREE.Matrix4().makeRotationY(face * PI / 2)), fd.part);
+          decal(tex, sz * asp, sz, fd.mtx.clone().multiply(new THREE.Matrix4().makeTranslation(face * (fs.t / 2 + 0.02), yc, zc2 + 0.3)).multiply(new THREE.Matrix4().makeRotationY(face * PI / 2)), fd.part);
         }
       }
     }
     if (P.tail) {
-      const tex = textTex(P.tail, P.tailCol, null);
-      const wide = P.tail.length > 3;
+      const tex = textTex(P.tail, P.tailCol, null), wide = P.tail.length > 3;
       for (const fd of finDecals) {
         const zc2 = (fs.pts[1][0] + fs.pts[2][0]) / 2 - 0.4 - (wide ? 0.25 : 0), yc = fs.pts[2][1] * 0.55;
         for (const face of [1, -1]) {
           if (fs.x !== 0 && face !== fd.side) continue;
-          decal(tex, wide ? 1.6 : 1.9, wide ? 0.6 : 0.72, fd.mtx.clone().multiply(new THREE.Matrix4().makeTranslation(face * finHt(yc), yc, zc2)).multiply(new THREE.Matrix4().makeRotationY(face * PI / 2)), fd.part);
+          decal(tex, wide ? 1.6 : 1.9, wide ? 0.6 : 0.72, fd.mtx.clone().multiply(new THREE.Matrix4().makeTranslation(face * (fs.t / 2 + 0.02), yc, zc2)).multiply(new THREE.Matrix4().makeRotationY(face * PI / 2)), fd.part);
         }
       }
     }
@@ -1054,8 +1013,7 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
   }
 
   // ---- stores: one mesh per missile type this jet can carry, at each station ----
-  const used = new Set(); for (const L of Object.values(T.loadouts)) for (const s of L.st) if (s) used.add(s);
-  const pylonGeo = (h) => { const geo = foil([[0, -0.75], [h, -0.55], [h, 0.55], [0, 0.75]], 0.1, 1, 3); geo.rotateZ(-PI / 2); return geo; };
+  const used = new Set(); for (const L of Object.values(T.loadouts)) for (const s2 of L.st) if (s2) used.add(s2);
   const stations = wreck ? [] : T.stations.map(([x, y, z, kind]) => {
     const st = {};
     if (kind === 'bay') return st; // internal: out of sight until launch
@@ -1065,18 +1023,19 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
       m.visible = false; m.traverse((o) => { o.userData.part = 'store'; }); g.add(m); st[mk] = m;
     }
     if (kind === 'wing' || kind === 'body') {
-      const ph = kind === 'wing' ? Math.max(0.2, (W.y || 0) + (W.dihedral || 0) * Math.abs(x) - y - 0.05) : 0.25;
-      const geo = pylonGeo(ph); geo.translate(x, y + 0.1 + ph, z);
-      add(geo, paintS, kind === 'wing' ? (x > 0 ? 'wingR' : 'wingL') : 'core');
+      const ph = kind === 'wing' ? Math.max(0.2, (W.y || 0) - y - 0.1) : 0.25;
+      const py = new THREE.BoxGeometry(0.12, ph, 1.5); py.translate(x, y + 0.1 + ph / 2, z);
+      add(py, paint, kind === 'wing' ? (x > 0 ? 'wingR' : 'wingL') : 'core');
     } else if (kind === 'tip') {
-      const rail = new THREE.BoxGeometry(0.08, 0.12, 2.6); rail.translate(x, y, z);
+      const rail = new THREE.BoxGeometry(0.09, 0.14, 2.6); rail.translate(x, y, z);
       add(rail, paint, x > 0 ? 'wingR' : 'wingL');
     }
     return st;
   });
 
   g.traverse((o) => { o.frustumCulled = true; });
-  const mats = [paint, paintS, radome, ...(FS ? [FS.flat, FS.smooth] : [])];
+  const mats = [paint, PS.smooth, radome, ...(FS ? [FS.flat, FS.smooth] : [])];
+  const crew = new THREE.Group();
   return {
     group: g, type: key, livery: livery ? livery.id : null, flames, canopy, crew, gear, model: M,
     cockpit: [0, C.y - 0.15, C.z + 0.2],
@@ -1098,18 +1057,20 @@ export function buildJet(typeKey = DEFAULT_JET, opts = {}) {
     },
     setGear(down) { gear.visible = !!down; },
     setCrew(show) { crew.visible = !!show; },
+    setGear(down) { gear.visible = !!down; },
+    setCrew() {},
     setThrottle(eng, t) {
       const ab = Math.max(0, (eng - 1) / 0.2);
-      const flick = 0.92 + 0.08 * Math.sin(t * 60) + 0.04 * Math.sin(t * 97);
-      const len = (0.2 + eng * 0.3 + ab * 1.1) * flick;
+      const flick = 0.9 + 0.1 * Math.sin(t * 60) + 0.05 * Math.sin(t * 97);
+      const len = (0.25 + eng * 0.35 + ab * 1.2) * flick;
       for (const f of flames) {
         f.visible = eng > 0.05;
         const b = f.userData.base;
-        f.scale.set(b.x * (0.8 + ab * 0.2), b.y * (0.8 + ab * 0.2), len);
+        f.scale.set(b.x * (0.8 + ab * 0.25), b.y * (0.8 + ab * 0.25), len);
       }
-      flameMats.outer.opacity = 0.08 + ab * 0.55;
-      flameMats.inner.opacity = 0.15 + ab * 0.6;
-      flameMats.disc.opacity = 0.08 + eng * 0.1 + ab * 0.6;
+      flameMats.outer.opacity = 0.15 + ab * 0.5;
+      flameMats.inner.opacity = 0.25 + ab * 0.55;
+      flameMats.disc.opacity = 0.12 + eng * 0.15 + ab * 0.55;
     },
     dispose() {
       g.traverse((o) => { if (o.geometry && o.userData.part !== 'store') o.geometry.dispose(); });
